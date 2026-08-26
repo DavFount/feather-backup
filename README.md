@@ -61,6 +61,18 @@ $env:FEATHER_BACKUP_TEST_SOURCE = "mysql://user:password@127.0.0.1:3306/feather_
 npm run test:r2-queue
 ```
 
+Run a real multipart upload/download verification against a configured R2 bucket. The probe uses an `_integration/` object, exceeds the 5 MiB multipart threshold, and deletes the remote object afterward:
+
+```powershell
+$env:FEATHER_BACKUP_R2_ACCOUNT_ID = "..."
+$env:FEATHER_BACKUP_R2_BUCKET = "..."
+$env:FEATHER_BACKUP_R2_ACCESS_KEY_ID = "..."
+$env:FEATHER_BACKUP_R2_SECRET_ACCESS_KEY = "..."
+npm run test:r2-multipart
+```
+
+Clear those four environment variables after the test. Do not commit them or paste them into test output.
+
 ## Minimal configuration
 
 ```cfg

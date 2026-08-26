@@ -93,6 +93,10 @@ class R2Target {
     }
   }
 
+  async delete(objectKey) {
+    await withRetry(() => this.client.send(new DeleteObjectCommand({ Bucket: this.config.bucket, Key: objectKey })), this.retryOptions);
+  }
+
   async healthcheck() {
     const key = `_healthcheck/feather-backup-${crypto.randomUUID()}`;
     try {

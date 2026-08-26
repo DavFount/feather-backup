@@ -108,6 +108,19 @@ test('R2 healthcheck attempts cleanup after a failed probe', async () => {
   assert.ok(commands.some((command) => command instanceof DeleteObjectCommand));
 });
 
+test('R2 object deletion retries transient failures', async () => {
+  let calls = 0;
+  const client = fakeClient(async (command) => {
+    assert.ok(command instanceof DeleteObjectCommand);
+    calls += 1;
+    if (calls < 3) throw Object.assign(new Error('temporary'), { $metadata: { httpStatusCode: 503 } });
+    return {};
+  });
+  const target = new R2Target(config, { client, retryOptions });
+  await target.delete('_integration/object');
+  assert.equal(calls, 3);
+});
+
 async function createFixture(t) {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'feather-r2-fault-'));
   t.after(() => fs.rm(directory, { recursive: true, force: true }));

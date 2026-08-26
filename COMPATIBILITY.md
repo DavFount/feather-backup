@@ -20,10 +20,12 @@ The failure matrix covers wrong keys, truncated artifacts, modified ciphertext, 
 
 The runtime-fault matrix alters the source schema immediately after a consistent snapshot begins and kills the database connection during a separate active backup. Both jobs must fail, and neither incomplete artifact may pass authentication and verification.
 
+A real Cloudflare R2 multipart probe uploaded an 8,391,795-byte authenticated artifact using a 5 MiB threshold, confirmed its remote metadata, downloaded and fully verified all 10 records, and deleted the test object successfully.
+
 ## Outstanding coverage
 
 - Linux FXServer Node.js 22
-- Real R2 multipart transfer and interruption testing
+- Real R2 multipart interruption testing
 - Interrupted resource and disk-capacity failures
 - Larger datasets with measured peak memory rather than a single heap-growth sample
 
