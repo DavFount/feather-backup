@@ -2,7 +2,7 @@
 
 Standalone encrypted MySQL/MariaDB backups for FiveM and RedM servers.
 
-> **Implementation status:** Phase 3 in progress. Local encrypted base-table backups, artifact verification, R2 upload/retry, notifications, scratch-database restore verification, and local retention are implemented. Restore tooling and the full compatibility matrix are not complete. Do not treat this version as production-ready.
+> **Implementation status:** Release candidate. The planned v1 backup, R2, monitoring, restore-verification, recovery CLI, retention, and operations work is implemented and has passed the documented Windows FXServer and cross-database tests. Linux Node tests pass, but the resource has not yet been validated inside a Linux FXServer host. Do not describe version 0.1.0 as generally production-ready until that test and an independent recovery-doc walkthrough pass.
 
 ## Current requirements
 
@@ -72,6 +72,22 @@ npm run test:r2-multipart
 ```
 
 Clear those four environment variables after the test. Do not commit them or paste them into test output.
+
+With the same temporary R2 variables still set, interrupt a real 20 MiB multipart upload after its first completed part and prove that no completed object or orphaned multipart session remains:
+
+```powershell
+npm run test:r2-interruption
+```
+
+This probe requires permission to list multipart uploads. Its `finally` cleanup aborts any matching `_integration/` upload and deletes the test object even when an assertion fails.
+
+Run the sustained-memory matrix against two disposable databases. It creates 50,000 rows containing 25.6 MB of incompressible binary data, samples memory every 5 ms during the dump, verifies and restores the artifact, enforces heap/RSS growth ceilings, and cleans both databases afterward:
+
+```powershell
+$env:FEATHER_BACKUP_TEST_SOURCE = "mysql://user:password@127.0.0.1:3306/feather_backup_matrix_source"
+$env:FEATHER_BACKUP_TEST_TARGET = "mysql://user:password@127.0.0.1:3306/feather_backup_matrix_target"
+npm run test:memory
+```
 
 ## Minimal configuration
 

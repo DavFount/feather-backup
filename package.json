@@ -15,7 +15,9 @@
     "test:schema": "node scripts/schema-matrix.js",
     "test:runtime-faults": "node scripts/runtime-fault-matrix.js",
     "test:r2-queue": "node scripts/r2-queue-matrix.js",
-    "test:r2-multipart": "node scripts/real-r2-multipart.js"
+    "test:r2-multipart": "node scripts/real-r2-multipart.js",
+    "test:r2-interruption": "node scripts/real-r2-interruption.js",
+    "test:memory": "node --expose-gc scripts/memory-matrix.js"
   },
   "engines": {
     "node": ">=22.0.0"

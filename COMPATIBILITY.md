@@ -22,14 +22,19 @@ The runtime-fault matrix alters the source schema immediately after a consistent
 
 A real Cloudflare R2 multipart probe uploaded an 8,391,795-byte authenticated artifact using a 5 MiB threshold, confirmed its remote metadata, downloaded and fully verified all 10 records, and deleted the test object successfully.
 
+A separate real R2 interruption probe started a 20,971,520-byte multipart upload with one-part concurrency, aborted after the first completed 5 MiB part, confirmed that no completed object existed, and confirmed that R2 retained zero orphaned multipart sessions.
+
 Restart recovery tests persist a running job and pending upload, then construct a new manager instance. The old job is recorded as abandoned, `currentJob` is cleared, stale managed partials are removed, fresh and unrelated partials remain untouched, completed pending artifacts remain protected, and queued upload recovery succeeds.
 
 Staging-capacity tests reject a configured free-space reserve before opening a database connection and inject `ENOSPC` after a partial artifact is created. Both paths report failure, clear the active job, leave success timestamps unchanged, and remove every managed incomplete artifact.
 
+The sustained-memory matrix dumped and restored 50,000 rows containing 25.6 MB of incompressible binary payload. Continuous 5 ms sampling measured 16,308,712 bytes of peak heap growth and 24,371,200 bytes of RSS growth while producing and verifying a 28,088,256-byte artifact.
+
+The complete 45-test suite and production bundle build pass inside the official `node:22-bookworm` Linux x86-64 container. This validates the portable Node layer, but not Cfx-specific resource behavior on a Linux FXServer host.
+
 ## Outstanding coverage
 
 - Linux FXServer Node.js 22
-- Real R2 multipart interruption testing
-- Larger datasets with measured peak memory rather than a single heap-growth sample
+- Independent recovery walkthrough by someone other than the implementer
 
-No release should be described as generally restore-capable until the supported-version matrix and remaining failure injection are complete.
+Version 0.1.0 should remain a release candidate until both items above pass. The portable Node layer, supported database matrix, Windows FXServer path, failure injection, real R2 multipart behavior, and measured-memory workload are complete as recorded above.

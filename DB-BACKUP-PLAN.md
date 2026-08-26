@@ -1,6 +1,6 @@
 # feather-backup — Design and Implementation Plan
 
-**Status:** Draft 2 — implementation-ready proposal
+**Status:** Implemented release candidate — Linux FXServer and independent recovery walkthrough pending
 
 **Date:** 2026-08-26
 
