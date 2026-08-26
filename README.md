@@ -13,6 +13,8 @@ Standalone encrypted MySQL/MariaDB backups for FiveM and RedM servers.
 
 The resource is framework-independent. It uses its own database connection and does not depend on oxmysql at runtime.
 
+See [COMPATIBILITY.md](COMPATIBILITY.md) for the versions and failure cases that have actually been tested.
+
 ## Build
 
 The checked-in `dist/server.js` is the deployable resource bundle. To rebuild it:
