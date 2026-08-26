@@ -4,6 +4,9 @@
   "private": true,
   "description": "Standalone encrypted MySQL/MariaDB backups for FiveM and RedM",
   "type": "commonjs",
+  "bin": {
+    "feather-backup": "cli/index.js"
+  },
   "scripts": {
     "build": "node scripts/build.js",
     "test": "node --test",

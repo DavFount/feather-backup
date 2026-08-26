@@ -139,6 +139,28 @@ add_ace group.admin feather-backup.status allow
 add_ace group.admin feather-backup.list allow
 ```
 
+## Companion recovery CLI
+
+Run recovery operations from a normal Node.js 22 shell, outside FXServer:
+
+```powershell
+$env:FEATHER_BACKUP_KEY = Get-Content -Raw C:\secure\feather-backup.key
+node .\cli\index.js inspect C:\backups\backup.fthrbackup
+node .\cli\index.js verify C:\backups\backup.fthrbackup
+node .\cli\index.js decrypt C:\backups\backup.fthrbackup --out C:\restore\dump.sql
+```
+
+You can use `--key-file <path>` instead of the environment variable. If neither is supplied, the CLI prompts for the key without echoing it. Do not put the encryption key directly on a command line.
+
+Restore accepts the target connection through `FEATHER_BACKUP_CONNECTION` or `--connection`. Prefer the environment variable because command-line connection strings can be visible to other processes:
+
+```powershell
+$env:FEATHER_BACKUP_CONNECTION = "mysql://user:password@127.0.0.1:3306/empty_restore_target"
+node .\cli\index.js restore C:\backups\backup.fthrbackup
+```
+
+The restore command authenticates and verifies the artifact before connecting, requires the target database to be completely empty, takes a database restore lock, executes one statement at a time, and compares the restored schema, row counts, and content digests with the manifest. It never restores through an FXServer command. If execution fails after creating objects, it leaves the partial target intact for diagnosis; inspect it and recreate an empty target before retrying.
+
 ## Current consistency behavior
 
 The dumper takes one repeatable-read snapshot and streams all base tables serially through it. Strict mode is enabled by default and refuses nontransactional tables. It captures schema metadata before and after the dump and rejects the artifact if the schema changed.
