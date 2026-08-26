@@ -42,6 +42,7 @@ function fields(result) {
     ['Tables / rows', result.tables == null ? 'n/a' : `${result.tables} / ${result.rows}`],
     ['Local', result.localStatus || 'n/a'],
     ['R2', result.remoteStatus || 'disabled'],
+    ['Remote verification', result.remoteVerificationStatus || 'not run'],
     ['Restore verification', result.restoreStatus || 'not run'],
   ];
   if (result.error?.message) values.push(['Error', result.error.message.slice(0, 1000)]);

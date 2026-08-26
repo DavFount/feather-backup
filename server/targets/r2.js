@@ -1,8 +1,10 @@
 'use strict';
 
 const fs = require('node:fs');
+const fsp = require('node:fs/promises');
 const crypto = require('node:crypto');
-const { S3Client, HeadObjectCommand, PutObjectCommand, DeleteObjectCommand } = require('@aws-sdk/client-s3');
+const { pipeline } = require('node:stream/promises');
+const { S3Client, HeadObjectCommand, GetObjectCommand, PutObjectCommand, DeleteObjectCommand } = require('@aws-sdk/client-s3');
 const { Upload } = require('@aws-sdk/lib-storage');
 const { withRetry } = require('./retry');
 
@@ -64,6 +66,29 @@ class R2Target {
     if (expected.expectedBytes != null && size !== expected.expectedBytes) throw remoteMismatch('remote object size does not match local artifact');
     if (expected.expectedSha256 && artifactSha256 !== expected.expectedSha256) throw remoteMismatch('remote artifact hash metadata does not match');
     return { objectKey, bytes: size, artifactSha256, etag: result.ETag };
+  }
+
+  async downloadToFile({ objectKey, destination, expectedBytes, expectedSha256 }) {
+    try {
+      await withRetry(async () => {
+        await fsp.unlink(destination).catch((error) => {
+          if (error.code !== 'ENOENT') throw error;
+        });
+        const result = await this.client.send(new GetObjectCommand({ Bucket: this.config.bucket, Key: objectKey }));
+        const bytes = Number(result.ContentLength);
+        const artifactSha256 = result.Metadata?.['artifact-sha256'];
+        if (expectedBytes != null && bytes !== expectedBytes) throw remoteMismatch('downloaded object size metadata does not match');
+        if (expectedSha256 && artifactSha256 !== expectedSha256) throw remoteMismatch('downloaded object hash metadata does not match');
+        if (!result.Body) throw remoteMismatch('R2 returned no object body');
+        await pipeline(result.Body, fs.createWriteStream(destination, { flags: 'wx', mode: 0o600 }));
+        const stat = await fsp.stat(destination);
+        if (stat.size !== bytes) throw remoteMismatch('downloaded byte count does not match R2 metadata');
+      });
+      return { destination, objectKey, bytes: expectedBytes, artifactSha256: expectedSha256 };
+    } catch (error) {
+      await fsp.unlink(destination).catch(() => {});
+      throw error;
+    }
   }
 
   async healthcheck() {

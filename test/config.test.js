@@ -10,6 +10,8 @@ test('loads bounded defaults and permits doctor without a key', () => {
   assert.equal(config.intervalMinutes, 360);
   assert.equal(config.encryptionKey, null);
   assert.equal(config.requireTransactional, true);
+  assert.equal(config.restoreVerifyEvery, 7);
+  assert.equal(config.remoteFullVerifyEvery, 7);
 });
 
 test('validates booleans and keys', () => {

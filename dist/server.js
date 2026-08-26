@@ -20545,6 +20545,7 @@ ${msg}:
           timeoutMinutes: parseInteger(get2("backup_timeout_minutes", "60"), "backup_timeout_minutes", 1, 1440),
           insertTargetBytes: parseInteger(get2("backup_insert_target_bytes", "524288"), "backup_insert_target_bytes", 16384, 4 * 1024 * 1024),
           restoreVerifyEvery: parseInteger(get2("backup_restore_verify_every", "7"), "backup_restore_verify_every", 0, 1e4),
+          remoteFullVerifyEvery: parseInteger(get2("backup_remote_full_verify_every", "7"), "backup_remote_full_verify_every", 0, 1e4),
           r2: r22,
           discord: {
             webhook: optionalUrl(get2("backup_discord_webhook"), "backup_discord_webhook"),
@@ -21313,9 +21314,12 @@ ${msg}:
         lastLocalSuccessfulAt: null,
         lastSuccessfulAt: null,
         lastRemoteSuccessfulAt: null,
+        lastRemoteVerifiedAt: null,
+        lastRemoteVerification: null,
         lastRestoreVerifiedAt: null,
         lastRestoreVerification: null,
         successfulLocalBackups: 0,
+        successfulRemoteBackups: 0,
         lastArtifact: null,
         currentJob: null,
         pendingUploads: []
@@ -57607,8 +57611,10 @@ to input.params.ContentLength in bytes.
     "server/targets/r2.js"(exports, module) {
       "use strict";
       var fs = __require("node:fs");
+      var fsp = __require("node:fs/promises");
       var crypto2 = __require("node:crypto");
-      var { S3Client, HeadObjectCommand, PutObjectCommand, DeleteObjectCommand } = require_dist_cjs16();
+      var { pipeline } = __require("node:stream/promises");
+      var { S3Client, HeadObjectCommand, GetObjectCommand, PutObjectCommand, DeleteObjectCommand } = require_dist_cjs16();
       var { Upload } = require_dist_cjs17();
       var { withRetry } = require_retry();
       var R2Target = class {
@@ -57666,6 +57672,29 @@ to input.params.ContentLength in bytes.
           if (expected.expectedBytes != null && size !== expected.expectedBytes) throw remoteMismatch("remote object size does not match local artifact");
           if (expected.expectedSha256 && artifactSha256 !== expected.expectedSha256) throw remoteMismatch("remote artifact hash metadata does not match");
           return { objectKey, bytes: size, artifactSha256, etag: result.ETag };
+        }
+        async downloadToFile({ objectKey, destination, expectedBytes, expectedSha256 }) {
+          try {
+            await withRetry(async () => {
+              await fsp.unlink(destination).catch((error2) => {
+                if (error2.code !== "ENOENT") throw error2;
+              });
+              const result = await this.client.send(new GetObjectCommand({ Bucket: this.config.bucket, Key: objectKey }));
+              const bytes = Number(result.ContentLength);
+              const artifactSha256 = result.Metadata?.["artifact-sha256"];
+              if (expectedBytes != null && bytes !== expectedBytes) throw remoteMismatch("downloaded object size metadata does not match");
+              if (expectedSha256 && artifactSha256 !== expectedSha256) throw remoteMismatch("downloaded object hash metadata does not match");
+              if (!result.Body) throw remoteMismatch("R2 returned no object body");
+              await pipeline(result.Body, fs.createWriteStream(destination, { flags: "wx", mode: 384 }));
+              const stat = await fsp.stat(destination);
+              if (stat.size !== bytes) throw remoteMismatch("downloaded byte count does not match R2 metadata");
+            });
+            return { destination, objectKey, bytes: expectedBytes, artifactSha256: expectedSha256 };
+          } catch (error2) {
+            await fsp.unlink(destination).catch(() => {
+            });
+            throw error2;
+          }
         }
         async healthcheck() {
           const key = `_healthcheck/feather-backup-${crypto2.randomUUID()}`;
@@ -57734,6 +57763,7 @@ to input.params.ContentLength in bytes.
           ["Tables / rows", result.tables == null ? "n/a" : `${result.tables} / ${result.rows}`],
           ["Local", result.localStatus || "n/a"],
           ["R2", result.remoteStatus || "disabled"],
+          ["Remote verification", result.remoteVerificationStatus || "not run"],
           ["Restore verification", result.restoreStatus || "not run"]
         ];
         if (result.error?.message) values.push(["Error", result.error.message.slice(0, 1e3)]);
@@ -57776,6 +57806,32 @@ to input.params.ContentLength in bytes.
         return url.toString();
       }
       module.exports = { pingHealthcheck, statusUrl };
+    }
+  });
+
+  // server/verify/remote.js
+  var require_remote = __commonJS({
+    "server/verify/remote.js"(exports, module) {
+      "use strict";
+      var fs = __require("node:fs/promises");
+      var { verifyArtifact, hashFile } = require_verify();
+      async function verifyRemoteArtifact({ r2Target, objectKey, destination, expectedBytes, expectedSha256, key }) {
+        try {
+          await r2Target.downloadToFile({ objectKey, destination, expectedBytes, expectedSha256 });
+          const actualSha256 = await hashFile(destination);
+          if (actualSha256 !== expectedSha256) {
+            const error2 = new Error("downloaded artifact SHA-256 does not match the uploaded artifact");
+            error2.code = "REMOTE_MISMATCH";
+            throw error2;
+          }
+          const verification = await verifyArtifact(destination, key);
+          return { ...verification, artifactSha256: actualSha256 };
+        } finally {
+          await fs.unlink(destination).catch(() => {
+          });
+        }
+      }
+      module.exports = { verifyRemoteArtifact };
     }
   });
 
@@ -57913,6 +57969,7 @@ to input.params.ContentLength in bytes.
       "use strict";
       var crypto2 = __require("node:crypto");
       var fs = __require("node:fs/promises");
+      var path = __require("node:path");
       var mysql = require_mysql2();
       var { createPortableDump } = require_portable();
       var { createEncryptedArtifact } = require_create();
@@ -57925,6 +57982,7 @@ to input.params.ContentLength in bytes.
       var { notifyDiscord } = require_discord();
       var { pingHealthcheck } = require_healthchecks();
       var { verifyRestore } = require_restore();
+      var { verifyRemoteArtifact } = require_remote();
       var { applyRetention, listArtifacts } = require_retention();
       var BackupManager = class {
         constructor({ config, stagingDirectory, resourceVersion = "0.1.0", logger: logger2 = console, r2Target }) {
@@ -57969,6 +58027,15 @@ to input.params.ContentLength in bytes.
         async verifyLatest() {
           if (this.running || this.retrying || this.verifying) return { ok: false, code: "BUSY" };
           this.verifying = this.#verifyLatest();
+          try {
+            return await this.verifying;
+          } finally {
+            this.verifying = null;
+          }
+        }
+        async verifyLatestRemote() {
+          if (this.running || this.retrying || this.verifying) return { ok: false, code: "BUSY" };
+          this.verifying = this.#verifyLatestRemote();
           try {
             return await this.verifying;
           } finally {
@@ -58048,6 +58115,62 @@ to input.params.ContentLength in bytes.
             return result;
           }
         }
+        async #verifyLatestRemote() {
+          if (!this.r2Target) return { ok: false, code: "R2_NOT_CONFIGURED", error: { message: "Cloudflare R2 is not configured" } };
+          const artifact = this.state.lastArtifact;
+          if (!artifact?.remoteObjectKey) return { ok: false, code: "NO_REMOTE_ARTIFACT", error: { message: "no remote artifact is recorded; run a new backup first" } };
+          const startedAt = Date.now();
+          try {
+            const verification = await this.#verifyRemote(artifact);
+            const result = {
+              ok: true,
+              status: "SUCCESS",
+              jobId: artifact.jobId,
+              reason: "manual remote verification",
+              remoteStatus: "downloaded and verified",
+              remoteVerificationStatus: "verified",
+              bytes: artifact.bytes,
+              artifactSha256: verification.artifactSha256,
+              durationMs: Date.now() - startedAt
+            };
+            await safeSideEffect(() => notifyDiscord(this.config.discord, result), this.logger, "Discord remote verification notification");
+            return result;
+          } catch (error2) {
+            const safeError = { code: error2.code || "REMOTE_VERIFY_FAILED", message: sanitizeError(error2) };
+            this.state.lastRemoteVerification = { status: "FAILED", at: (/* @__PURE__ */ new Date()).toISOString(), jobId: artifact.jobId, error: safeError };
+            await saveState(this.stagingDirectory, this.state).catch(() => {
+            });
+            const result = {
+              ok: false,
+              status: "FAILED",
+              jobId: artifact.jobId,
+              reason: "manual remote verification",
+              remoteStatus: "verification failed",
+              remoteVerificationStatus: "failed",
+              durationMs: Date.now() - startedAt,
+              error: safeError
+            };
+            await safeSideEffect(() => notifyDiscord(this.config.discord, result), this.logger, "Discord remote verification notification");
+            return result;
+          }
+        }
+        async #verifyRemote(artifact) {
+          const identifier = crypto2.createHash("sha256").update(`${artifact.jobId}:${artifact.remoteObjectKey}`).digest("hex").slice(0, 24);
+          const destination = path.join(this.stagingDirectory, `.remote-verify-${identifier}.fthrbackup.partial`);
+          const verification = await verifyRemoteArtifact({
+            r2Target: this.r2Target,
+            objectKey: artifact.remoteObjectKey,
+            destination,
+            expectedBytes: artifact.bytes,
+            expectedSha256: artifact.artifactSha256,
+            key: this.config.encryptionKey
+          });
+          this.state.lastRemoteVerifiedAt = (/* @__PURE__ */ new Date()).toISOString();
+          this.state.lastRemoteVerification = { status: "SUCCESS", at: this.state.lastRemoteVerifiedAt, jobId: artifact.jobId };
+          artifact.remoteVerifiedAt = this.state.lastRemoteVerifiedAt;
+          await saveState(this.stagingDirectory, this.state);
+          return verification;
+        }
         async #retryPendingUploads() {
           const pending = [...this.state.pendingUploads];
           for (const upload of pending) {
@@ -58055,6 +58178,8 @@ to input.params.ContentLength in bytes.
               await this.r2Target.put(upload);
               this.state.pendingUploads = this.state.pendingUploads.filter((item) => item.jobId !== upload.jobId);
               this.state.lastRemoteSuccessfulAt = (/* @__PURE__ */ new Date()).toISOString();
+              this.state.successfulRemoteBackups = Number(this.state.successfulRemoteBackups || 0) + 1;
+              if (this.state.lastArtifact?.jobId === upload.jobId) this.state.lastArtifact.remoteObjectKey = upload.objectKey;
               this.state.lastSuccessfulAt = (/* @__PURE__ */ new Date()).toISOString();
               await saveState(this.stagingDirectory, this.state);
               await this.enforceRetention();
@@ -58138,6 +58263,7 @@ to input.params.ContentLength in bytes.
             }
             let remoteStatus = this.r2Target ? "pending" : "disabled";
             let remoteError = null;
+            let remoteVerificationStatus = this.r2Target ? "not scheduled" : "disabled";
             if (this.r2Target) {
               const objectKey = this.r2Target.objectKey(this.config.serverId, startedAt, id);
               const upload = {
@@ -58154,6 +58280,19 @@ to input.params.ContentLength in bytes.
                 await this.r2Target.put(upload);
                 remoteStatus = "uploaded";
                 this.state.lastRemoteSuccessfulAt = (/* @__PURE__ */ new Date()).toISOString();
+                this.state.successfulRemoteBackups = Number(this.state.successfulRemoteBackups || 0) + 1;
+                this.state.lastArtifact.remoteObjectKey = objectKey;
+                const remoteVerifyDue = this.config.remoteFullVerifyEvery > 0 && this.state.successfulRemoteBackups % this.config.remoteFullVerifyEvery === 0;
+                if (remoteVerifyDue) {
+                  try {
+                    await this.#verifyRemote(this.state.lastArtifact);
+                    remoteVerificationStatus = "verified";
+                  } catch (error2) {
+                    remoteVerificationStatus = "failed";
+                    remoteError = { code: error2.code || "REMOTE_VERIFY_FAILED", message: sanitizeError(error2) };
+                    this.state.lastRemoteVerification = { status: "FAILED", at: (/* @__PURE__ */ new Date()).toISOString(), jobId: id, error: remoteError };
+                  }
+                }
               } catch (error2) {
                 remoteError = { code: error2.code || "UPLOAD_FAILED", message: sanitizeError(error2) };
                 remoteStatus = "failed; queued for retry";
@@ -58183,6 +58322,7 @@ to input.params.ContentLength in bytes.
               rows: Object.values(manifest.tables).reduce((sum, table) => sum + table.rows, 0),
               localStatus: "verified",
               remoteStatus,
+              remoteVerificationStatus,
               error: remoteError,
               restoreStatus,
               retentionDeleted: retention.deleted.length,
@@ -58293,8 +58433,10 @@ to input.params.ContentLength in bytes.
             return;
           }
           if (command5 === "verify") {
-            if (source !== 0) return deny(source, "restore verification is console-only");
-            manager.verifyLatest().then((result) => console.log(`[feather-backup] ${JSON.stringify(publicResult(result))}`));
+            if (source !== 0) return deny(source, "verification is console-only");
+            const remote = String(args[1] || "").toLowerCase() === "remote";
+            const operation2 = remote ? manager.verifyLatestRemote() : manager.verifyLatest();
+            operation2.then((result) => console.log(`[feather-backup] ${JSON.stringify(publicResult(result))}`));
             return;
           }
           if (command5 === "list") {
@@ -58302,7 +58444,7 @@ to input.params.ContentLength in bytes.
             manager.list().then((result) => console.log(`[feather-backup] ${JSON.stringify(result)}`)).catch((error2) => console.error(`[feather-backup] list failed: ${error2.message}`));
             return;
           }
-          console.log("[feather-backup] commands: backup doctor | now [reason] | status | list | verify | keygen");
+          console.log("[feather-backup] commands: backup doctor | now [reason] | status | list | verify [remote] | keygen");
         }, false);
         global.exports("RunBackup", (reason, callback) => {
           if (typeof callback !== "function") return;
@@ -58339,6 +58481,7 @@ to input.params.ContentLength in bytes.
           tables: result.tables,
           rows: result.rows,
           restoreStatus: result.restoreStatus,
+          remoteVerificationStatus: result.remoteVerificationStatus,
           retentionDeleted: result.retentionDeleted,
           durationMs: result.durationMs,
           error: result.error

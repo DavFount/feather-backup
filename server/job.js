@@ -2,6 +2,7 @@
 
 const crypto = require('node:crypto');
 const fs = require('node:fs/promises');
+const path = require('node:path');
 const mysql = require('mysql2');
 const { createPortableDump } = require('./dump/portable');
 const { createEncryptedArtifact } = require('./artifact/create');
@@ -14,6 +15,7 @@ const { R2Target } = require('./targets/r2');
 const { notifyDiscord } = require('./targets/discord');
 const { pingHealthcheck } = require('./targets/healthchecks');
 const { verifyRestore } = require('./verify/restore');
+const { verifyRemoteArtifact } = require('./verify/remote');
 const { applyRetention, listArtifacts } = require('./retention');
 
 class BackupManager {
@@ -55,6 +57,12 @@ class BackupManager {
   async verifyLatest() {
     if (this.running || this.retrying || this.verifying) return { ok: false, code: 'BUSY' };
     this.verifying = this.#verifyLatest();
+    try { return await this.verifying; } finally { this.verifying = null; }
+  }
+
+  async verifyLatestRemote() {
+    if (this.running || this.retrying || this.verifying) return { ok: false, code: 'BUSY' };
+    this.verifying = this.#verifyLatestRemote();
     try { return await this.verifying; } finally { this.verifying = null; }
   }
 
@@ -122,6 +130,54 @@ class BackupManager {
     }
   }
 
+  async #verifyLatestRemote() {
+    if (!this.r2Target) return { ok: false, code: 'R2_NOT_CONFIGURED', error: { message: 'Cloudflare R2 is not configured' } };
+    const artifact = this.state.lastArtifact;
+    if (!artifact?.remoteObjectKey) return { ok: false, code: 'NO_REMOTE_ARTIFACT', error: { message: 'no remote artifact is recorded; run a new backup first' } };
+    const startedAt = Date.now();
+    try {
+      const verification = await this.#verifyRemote(artifact);
+      const result = {
+        ok: true, status: 'SUCCESS', jobId: artifact.jobId,
+        reason: 'manual remote verification', remoteStatus: 'downloaded and verified',
+        remoteVerificationStatus: 'verified', bytes: artifact.bytes,
+        artifactSha256: verification.artifactSha256,
+        durationMs: Date.now() - startedAt,
+      };
+      await safeSideEffect(() => notifyDiscord(this.config.discord, result), this.logger, 'Discord remote verification notification');
+      return result;
+    } catch (error) {
+      const safeError = { code: error.code || 'REMOTE_VERIFY_FAILED', message: sanitizeError(error) };
+      this.state.lastRemoteVerification = { status: 'FAILED', at: new Date().toISOString(), jobId: artifact.jobId, error: safeError };
+      await saveState(this.stagingDirectory, this.state).catch(() => {});
+      const result = {
+        ok: false, status: 'FAILED', jobId: artifact.jobId,
+        reason: 'manual remote verification', remoteStatus: 'verification failed',
+        remoteVerificationStatus: 'failed', durationMs: Date.now() - startedAt, error: safeError,
+      };
+      await safeSideEffect(() => notifyDiscord(this.config.discord, result), this.logger, 'Discord remote verification notification');
+      return result;
+    }
+  }
+
+  async #verifyRemote(artifact) {
+    const identifier = crypto.createHash('sha256').update(`${artifact.jobId}:${artifact.remoteObjectKey}`).digest('hex').slice(0, 24);
+    const destination = path.join(this.stagingDirectory, `.remote-verify-${identifier}.fthrbackup.partial`);
+    const verification = await verifyRemoteArtifact({
+      r2Target: this.r2Target,
+      objectKey: artifact.remoteObjectKey,
+      destination,
+      expectedBytes: artifact.bytes,
+      expectedSha256: artifact.artifactSha256,
+      key: this.config.encryptionKey,
+    });
+    this.state.lastRemoteVerifiedAt = new Date().toISOString();
+    this.state.lastRemoteVerification = { status: 'SUCCESS', at: this.state.lastRemoteVerifiedAt, jobId: artifact.jobId };
+    artifact.remoteVerifiedAt = this.state.lastRemoteVerifiedAt;
+    await saveState(this.stagingDirectory, this.state);
+    return verification;
+  }
+
   async #retryPendingUploads() {
     const pending = [...this.state.pendingUploads];
     for (const upload of pending) {
@@ -129,6 +185,8 @@ class BackupManager {
         await this.r2Target.put(upload);
         this.state.pendingUploads = this.state.pendingUploads.filter((item) => item.jobId !== upload.jobId);
         this.state.lastRemoteSuccessfulAt = new Date().toISOString();
+        this.state.successfulRemoteBackups = Number(this.state.successfulRemoteBackups || 0) + 1;
+        if (this.state.lastArtifact?.jobId === upload.jobId) this.state.lastArtifact.remoteObjectKey = upload.objectKey;
         this.state.lastSuccessfulAt = new Date().toISOString();
         await saveState(this.stagingDirectory, this.state);
         await this.enforceRetention();
@@ -217,6 +275,7 @@ class BackupManager {
       }
       let remoteStatus = this.r2Target ? 'pending' : 'disabled';
       let remoteError = null;
+      let remoteVerificationStatus = this.r2Target ? 'not scheduled' : 'disabled';
       if (this.r2Target) {
         const objectKey = this.r2Target.objectKey(this.config.serverId, startedAt, id);
         const upload = {
@@ -233,6 +292,20 @@ class BackupManager {
           await this.r2Target.put(upload);
           remoteStatus = 'uploaded';
           this.state.lastRemoteSuccessfulAt = new Date().toISOString();
+          this.state.successfulRemoteBackups = Number(this.state.successfulRemoteBackups || 0) + 1;
+          this.state.lastArtifact.remoteObjectKey = objectKey;
+          const remoteVerifyDue = this.config.remoteFullVerifyEvery > 0
+            && this.state.successfulRemoteBackups % this.config.remoteFullVerifyEvery === 0;
+          if (remoteVerifyDue) {
+            try {
+              await this.#verifyRemote(this.state.lastArtifact);
+              remoteVerificationStatus = 'verified';
+            } catch (error) {
+              remoteVerificationStatus = 'failed';
+              remoteError = { code: error.code || 'REMOTE_VERIFY_FAILED', message: sanitizeError(error) };
+              this.state.lastRemoteVerification = { status: 'FAILED', at: new Date().toISOString(), jobId: id, error: remoteError };
+            }
+          }
         } catch (error) {
           remoteError = { code: error.code || 'UPLOAD_FAILED', message: sanitizeError(error) };
           remoteStatus = 'failed; queued for retry';
@@ -255,7 +328,7 @@ class BackupManager {
         bytes: stat.size, artifactSha256, manifest: verification.manifest,
         tables: Object.keys(manifest.tables).length,
         rows: Object.values(manifest.tables).reduce((sum, table) => sum + table.rows, 0),
-        localStatus: 'verified', remoteStatus, error: remoteError,
+        localStatus: 'verified', remoteStatus, remoteVerificationStatus, error: remoteError,
         restoreStatus,
         retentionDeleted: retention.deleted.length,
         durationMs: Date.now() - startedAt.getTime(),

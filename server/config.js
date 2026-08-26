@@ -36,6 +36,7 @@ function loadConfig(getConvar = global.GetConvar) {
     timeoutMinutes: parseInteger(get('backup_timeout_minutes', '60'), 'backup_timeout_minutes', 1, 1440),
     insertTargetBytes: parseInteger(get('backup_insert_target_bytes', '524288'), 'backup_insert_target_bytes', 16384, 4 * 1024 * 1024),
     restoreVerifyEvery: parseInteger(get('backup_restore_verify_every', '7'), 'backup_restore_verify_every', 0, 10000),
+    remoteFullVerifyEvery: parseInteger(get('backup_remote_full_verify_every', '7'), 'backup_remote_full_verify_every', 0, 10000),
     r2,
     discord: {
       webhook: optionalUrl(get('backup_discord_webhook'), 'backup_discord_webhook'),

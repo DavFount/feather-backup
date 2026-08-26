@@ -61,8 +61,10 @@ async function start() {
       return;
     }
     if (command === 'verify') {
-      if (source !== 0) return deny(source, 'restore verification is console-only');
-      manager.verifyLatest().then((result) => console.log(`[feather-backup] ${JSON.stringify(publicResult(result))}`));
+      if (source !== 0) return deny(source, 'verification is console-only');
+      const remote = String(args[1] || '').toLowerCase() === 'remote';
+      const operation = remote ? manager.verifyLatestRemote() : manager.verifyLatest();
+      operation.then((result) => console.log(`[feather-backup] ${JSON.stringify(publicResult(result))}`));
       return;
     }
     if (command === 'list') {
@@ -72,7 +74,7 @@ async function start() {
         .catch((error) => console.error(`[feather-backup] list failed: ${error.message}`));
       return;
     }
-    console.log('[feather-backup] commands: backup doctor | now [reason] | status | list | verify | keygen');
+    console.log('[feather-backup] commands: backup doctor | now [reason] | status | list | verify [remote] | keygen');
   }, false);
 
   global.exports('RunBackup', (reason, callback) => {
@@ -114,6 +116,7 @@ function publicResult(result) {
     tables: result.tables,
     rows: result.rows,
     restoreStatus: result.restoreStatus,
+    remoteVerificationStatus: result.remoteVerificationStatus,
     retentionDeleted: result.retentionDeleted,
     durationMs: result.durationMs,
     error: result.error,

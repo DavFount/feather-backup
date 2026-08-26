@@ -2,7 +2,7 @@
 
 Standalone encrypted MySQL/MariaDB backups for FiveM and RedM servers.
 
-> **Implementation status:** Phase 3 in progress. Local encrypted base-table backups, artifact verification, R2 upload/retry, notifications, and scratch-database restore verification are implemented. Retention, restore CLI, and the full compatibility matrix are not complete. Do not treat this version as production-ready.
+> **Implementation status:** Phase 3 in progress. Local encrypted base-table backups, artifact verification, R2 upload/retry, notifications, scratch-database restore verification, and local retention are implemented. Restore tooling and the full compatibility matrix are not complete. Do not treat this version as production-ready.
 
 ## Current requirements
 
@@ -67,13 +67,22 @@ set backup_r2_account_id "your-32-character-account-id"
 set backup_r2_bucket "your-bucket"
 set backup_r2_access_key_id "your-access-key-id"
 set backup_r2_secret_access_key "your-secret-access-key"
+set backup_remote_full_verify_every 7
 
 set backup_discord_webhook ""
 set backup_discord_failure_mention "" # optional: <@&role-id>
 set backup_healthcheck_url ""
 ```
 
+`backup_healthcheck_url` is the dead-man setting. Give it the ping URL from a Healthchecks-compatible monitor; the resource sends start, success, and failure signals. Leave it empty to disable dead-man monitoring.
+
 Artifacts below 64 MiB use a single R2 PUT by default. Larger artifacts use multipart upload with bounded concurrency. A failed upload remains in staging and is recorded for retry on resource start and every 15 minutes while the resource is idle.
+
+Every seventh successful direct upload is downloaded again and fully verified by default. This checks the downloaded bytes against the local SHA-256 and then authenticates, decrypts, decompresses, and validates the artifact manifest. Set `backup_remote_full_verify_every` to `0` to disable scheduled remote verification. To verify the latest remotely recorded artifact immediately from the server console:
+
+```text
+backup verify remote
+```
 
 ## Restore verification
 
@@ -118,10 +127,11 @@ backup now [reason]
 backup status
 backup list
 backup verify
+backup verify remote
 backup keygen
 ```
 
-`doctor` and `keygen` are console-only. `now`, `status`, and `list` may be granted with ACE:
+`doctor`, `verify`, and `keygen` are console-only. `now`, `status`, and `list` may be granted with ACE:
 
 ```cfg
 add_ace group.admin feather-backup.run allow
