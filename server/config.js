@@ -6,6 +6,7 @@ function loadConfig(getConvar = global.GetConvar) {
   if (typeof getConvar !== 'function') throw new Error('GetConvar is unavailable');
   const get = (name, fallback = '') => String(getConvar(name, String(fallback)) ?? fallback);
   const connectionRaw = get('backup_connection_string') || get('mysql_connection_string');
+  const verifyConnectionRaw = get('backup_verify_connection_string');
 
   const r2Enabled = parseBoolean(get('backup_r2_enabled', 'false'), 'backup_r2_enabled');
   const r2 = {
@@ -24,6 +25,7 @@ function loadConfig(getConvar = global.GetConvar) {
   return {
     serverId: requireIdentifier(get('backup_server_id', 'server-01'), 'backup_server_id'),
     connection: parseConnectionString(connectionRaw),
+    verifyConnection: verifyConnectionRaw ? parseConnectionString(verifyConnectionRaw) : null,
     encryptionKey: parseKey(get('backup_encryption_key')),
     requireTransactional: parseBoolean(get('backup_require_transactional', 'true'), 'backup_require_transactional'),
     stagingResource: requireIdentifier(get('backup_staging_resource', 'feather-backup'), 'backup_staging_resource'),
@@ -31,6 +33,7 @@ function loadConfig(getConvar = global.GetConvar) {
     onStart: parseBoolean(get('backup_on_start', 'false'), 'backup_on_start'),
     timeoutMinutes: parseInteger(get('backup_timeout_minutes', '60'), 'backup_timeout_minutes', 1, 1440),
     insertTargetBytes: parseInteger(get('backup_insert_target_bytes', '524288'), 'backup_insert_target_bytes', 16384, 4 * 1024 * 1024),
+    restoreVerifyEvery: parseInteger(get('backup_restore_verify_every', '7'), 'backup_restore_verify_every', 0, 10000),
     r2,
     discord: {
       webhook: optionalUrl(get('backup_discord_webhook'), 'backup_discord_webhook'),

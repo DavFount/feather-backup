@@ -6,12 +6,14 @@ const mysql = require('mysql2');
 const { createPortableDump } = require('./dump/portable');
 const { createEncryptedArtifact } = require('./artifact/create');
 const { verifyArtifact, hashFile } = require('./artifact/verify');
-const { mysqlOptions, sanitizeError } = require('./doctor');
+const { sanitizeError } = require('./doctor');
+const { mysqlOptions } = require('./connection-options');
 const { artifactPaths, prepareStaging } = require('./targets/staging');
 const { loadState, saveState } = require('./state');
 const { R2Target } = require('./targets/r2');
 const { notifyDiscord } = require('./targets/discord');
 const { pingHealthcheck } = require('./targets/healthchecks');
+const { verifyRestore } = require('./verify/restore');
 
 class BackupManager {
   constructor({ config, stagingDirectory, resourceVersion = '0.1.0', logger = console, r2Target }) {
@@ -22,6 +24,7 @@ class BackupManager {
     this.r2Target = r2Target || (config.r2.enabled ? new R2Target(config.r2) : null);
     this.running = null;
     this.retrying = null;
+    this.verifying = null;
     this.state = null;
   }
 
@@ -36,15 +39,59 @@ class BackupManager {
   }
 
   async run(reason = 'manual') {
-    if (this.running) return { ok: false, code: 'BUSY', jobId: this.state.currentJob?.id };
+    if (this.running || this.verifying) return { ok: false, code: 'BUSY', jobId: this.state.currentJob?.id };
     this.running = this.#run(reason);
     try { return await this.running; } finally { this.running = null; }
   }
 
   async retryPendingUploads() {
-    if (!this.r2Target || this.running || this.retrying || !this.state.pendingUploads.length) return;
+    if (!this.r2Target || this.running || this.retrying || this.verifying || !this.state.pendingUploads.length) return;
     this.retrying = this.#retryPendingUploads();
     try { await this.retrying; } finally { this.retrying = null; }
+  }
+
+  async verifyLatest() {
+    if (this.running || this.retrying || this.verifying) return { ok: false, code: 'BUSY' };
+    this.verifying = this.#verifyLatest();
+    try { return await this.verifying; } finally { this.verifying = null; }
+  }
+
+  async #verifyLatest() {
+    if (!this.config.verifyConnection) return { ok: false, code: 'VERIFY_NOT_CONFIGURED', error: { message: 'backup_verify_connection_string is not configured' } };
+    if (!this.state.lastArtifact?.path) return { ok: false, code: 'NO_ARTIFACT', error: { message: 'no local artifact is recorded' } };
+    const startedAt = Date.now();
+    try {
+      const verification = await verifyRestore({
+        artifactPath: this.state.lastArtifact.path,
+        key: this.config.encryptionKey,
+        liveConfig: this.config.connection.config,
+        scratchConfig: this.config.verifyConnection.config,
+        insertTargetBytes: this.config.insertTargetBytes,
+      });
+      this.state.lastRestoreVerifiedAt = new Date().toISOString();
+      this.state.lastRestoreVerification = { status: 'SUCCESS', at: this.state.lastRestoreVerifiedAt, jobId: this.state.lastArtifact.jobId };
+      this.state.lastArtifact.restoreVerifiedAt = this.state.lastRestoreVerifiedAt;
+      await saveState(this.stagingDirectory, this.state);
+      const result = {
+        ok: true, status: 'SUCCESS', jobId: this.state.lastArtifact.jobId,
+        reason: 'manual restore verification',
+        restoreStatus: `verified (${verification.tables} tables / ${verification.rows} rows)`,
+        durationMs: Date.now() - startedAt, ...verification,
+      };
+      await safeSideEffect(() => notifyDiscord(this.config.discord, result), this.logger, 'Discord verification notification');
+      return result;
+    } catch (error) {
+      const safeError = { code: error.code || 'VERIFY_FAILED', message: sanitizeError(error) };
+      this.state.lastRestoreVerification = { status: 'FAILED', at: new Date().toISOString(), jobId: this.state.lastArtifact.jobId, error: safeError };
+      await saveState(this.stagingDirectory, this.state).catch(() => {});
+      const result = {
+        ok: false, status: 'FAILED', jobId: this.state.lastArtifact.jobId,
+        reason: 'manual restore verification', restoreStatus: 'failed',
+        durationMs: Date.now() - startedAt, error: safeError,
+      };
+      await safeSideEffect(() => notifyDiscord(this.config.discord, result), this.logger, 'Discord verification notification');
+      return result;
+    }
   }
 
   async #retryPendingUploads() {
@@ -106,6 +153,39 @@ class BackupManager {
       const stat = await fs.stat(paths.completed);
       const artifactSha256 = await hashFile(paths.completed);
       this.state.lastLocalSuccessfulAt = new Date().toISOString();
+      this.state.successfulLocalBackups = Number(this.state.successfulLocalBackups || 0) + 1;
+      this.state.lastArtifact = {
+        jobId: id,
+        path: paths.completed,
+        bytes: stat.size,
+        artifactSha256,
+        createdAt: startedAt.toISOString(),
+        restoreVerifiedAt: null,
+      };
+      let restoreStatus = this.config.verifyConnection ? 'not scheduled' : 'disabled';
+      let restoreError = null;
+      const restoreDue = this.config.verifyConnection
+        && this.config.restoreVerifyEvery > 0
+        && this.state.successfulLocalBackups % this.config.restoreVerifyEvery === 0;
+      if (restoreDue) {
+        try {
+          const restored = await verifyRestore({
+            artifactPath: paths.completed,
+            key: this.config.encryptionKey,
+            liveConfig: this.config.connection.config,
+            scratchConfig: this.config.verifyConnection.config,
+            insertTargetBytes: this.config.insertTargetBytes,
+          });
+          restoreStatus = `verified (${restored.tables} tables / ${restored.rows} rows)`;
+          this.state.lastRestoreVerifiedAt = new Date().toISOString();
+          this.state.lastRestoreVerification = { status: 'SUCCESS', at: this.state.lastRestoreVerifiedAt, jobId: id };
+          this.state.lastArtifact.restoreVerifiedAt = this.state.lastRestoreVerifiedAt;
+        } catch (error) {
+          restoreStatus = 'failed';
+          restoreError = { code: error.code || 'VERIFY_FAILED', message: sanitizeError(error) };
+          this.state.lastRestoreVerification = { status: 'FAILED', at: new Date().toISOString(), jobId: id, error: restoreError };
+        }
+      }
       let remoteStatus = this.r2Target ? 'pending' : 'disabled';
       let remoteError = null;
       if (this.r2Target) {
@@ -136,6 +216,7 @@ class BackupManager {
 
       let status = manifest.warnings.length ? 'DEGRADED' : 'SUCCESS';
       if (remoteError) status = this.config.r2.required ? 'FAILED' : 'DEGRADED';
+      if (restoreError) status = 'FAILED';
       if (status !== 'FAILED') this.state.lastSuccessfulAt = new Date().toISOString();
       this.state.currentJob = null;
       await saveState(this.stagingDirectory, this.state);
@@ -145,8 +226,10 @@ class BackupManager {
         tables: Object.keys(manifest.tables).length,
         rows: Object.values(manifest.tables).reduce((sum, table) => sum + table.rows, 0),
         localStatus: 'verified', remoteStatus, error: remoteError,
+        restoreStatus,
         durationMs: Date.now() - startedAt.getTime(),
       };
+      if (restoreError) result.error = restoreError;
       await this.#signalResult(result);
       return result;
     } catch (error) {

@@ -3,6 +3,8 @@
 const fs = require('node:fs/promises');
 const { safeConnectionSummary } = require('./connection-string');
 const { prepareStaging } = require('./targets/staging');
+const { assertDifferentDatabases, assertScratchEmpty } = require('./verify/restore');
+const { mysqlOptions } = require('./connection-options');
 
 async function runDoctor({ config, stagingDirectory, mysql, r2Target }) {
   const checks = [];
@@ -43,6 +45,22 @@ async function runDoctor({ config, stagingDirectory, mysql, r2Target }) {
     connection?.destroy();
   }
 
+  if (config.verifyConnection) {
+    let scratch;
+    try {
+      assertDifferentDatabases(config.connection.config, config.verifyConnection.config);
+      scratch = mysql.createConnection(mysqlOptions(config.verifyConnection.config));
+      await assertScratchEmpty(scratch.promise(), config.verifyConnection.config.database);
+      checks.push({ status: 'OK', name: 'Restore scratch database', detail: 'reachable, distinct from live, and empty' });
+    } catch (error) {
+      checks.push({ status: 'FAIL', name: 'Restore scratch database', detail: sanitizeError(error) });
+    } finally {
+      scratch?.destroy();
+    }
+  } else {
+    checks.push({ status: 'WARN', name: 'Restore scratch database', detail: 'not configured' });
+  }
+
   if (r2Target) {
     try {
       await r2Target.healthcheck();
@@ -58,16 +76,6 @@ async function runDoctor({ config, stagingDirectory, mysql, r2Target }) {
   return checks;
 }
 
-function mysqlOptions(config) {
-  return {
-    ...config,
-    dateStrings: ['DATE', 'DATETIME', 'TIMESTAMP', 'TIME'],
-    supportBigNumbers: true,
-    bigNumberStrings: true,
-    multipleStatements: false,
-  };
-}
-
 function check(condition, name, success, failure) {
   return { status: condition ? 'OK' : 'FAIL', name, detail: condition ? success : failure };
 }
@@ -77,4 +85,4 @@ function sanitizeError(error) {
   return `${code}${String(error?.message || error).replace(/mysql:\/\/[^\s]+/gi, 'mysql://***')}`;
 }
 
-module.exports = { runDoctor, mysqlOptions, sanitizeError };
+module.exports = { runDoctor, sanitizeError };

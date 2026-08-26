@@ -6,12 +6,11 @@ const os = require('node:os');
 const path = require('node:path');
 const mysql = require('mysql2');
 const { parseConnectionString } = require('../server/connection-string');
-const { mysqlOptions } = require('../server/doctor');
+const { mysqlOptions } = require('../server/connection-options');
 const { createPortableDump } = require('../server/dump/portable');
-const { captureSchema } = require('../server/dump/schema');
 const { createEncryptedArtifact } = require('../server/artifact/create');
 const { verifyArtifact } = require('../server/artifact/verify');
-const { readArtifactRecords } = require('../server/artifact/read');
+const { verifyRestore } = require('../server/verify/restore');
 
 async function main() {
   const sourceRaw = process.env.FEATHER_BACKUP_TEST_SOURCE;
@@ -26,7 +25,6 @@ async function main() {
   const artifact = path.join(directory, 'live.fthrbackup.partial');
   const key = crypto.randomBytes(32);
   const source = mysql.createConnection(mysqlOptions(sourceConfig));
-  const target = mysql.createConnection(mysqlOptions(targetConfig));
 
   try {
     const [[server]] = await source.promise().query('SELECT VERSION() AS version');
@@ -42,14 +40,12 @@ async function main() {
     }));
 
     const { manifest, recordCount } = await verifyArtifact(artifact, key);
-    await restoreArtifact(artifact, key, target.promise());
-    const restoredSchema = await captureSchema(target.promise(), targetConfig.database);
-    if (restoredSchema.fingerprint !== manifest.consistency.schemaFingerprint) throw new Error('restored schema fingerprint differs');
-
-    for (const [tableName, expected] of Object.entries(manifest.tables)) {
-      const [[actual]] = await target.promise().query(`SELECT COUNT(*) AS count FROM \`${tableName.replaceAll('`', '``')}\``);
-      if (Number(actual.count) !== expected.rows) throw new Error(`${tableName}: expected ${expected.rows} rows, restored ${actual.count}`);
-    }
+    const restored = await verifyRestore({
+      artifactPath: artifact,
+      key,
+      liveConfig: sourceConfig,
+      scratchConfig: targetConfig,
+    });
 
     const stat = await fs.stat(artifact);
     console.log(JSON.stringify({
@@ -61,32 +57,12 @@ async function main() {
       artifactBytes: stat.size,
       recordCount,
       schemaFingerprint: manifest.consistency.schemaFingerprint,
+      restoreVerified: restored.ok,
     }));
   } finally {
     source.destroy();
-    target.destroy();
     await fs.rm(directory, { recursive: true, force: true });
   }
-}
-
-async function restoreArtifact(filePath, key, target) {
-  let index = 0;
-  let pending = null;
-  for await (const record of readArtifactRecords(filePath, key)) {
-    const text = record.toString('utf8');
-    if (index === 0) {
-      const format = JSON.parse(text);
-      if (format.kind !== 'format' || format.version !== 1) throw new Error('unsupported portable format');
-      index += 1;
-      continue;
-    } else if (pending !== null) {
-      await target.query(pending);
-    }
-    pending = text;
-    index += 1;
-  }
-  const manifest = JSON.parse(pending);
-  if (manifest.kind !== 'manifest') throw new Error('final record is not a manifest');
 }
 
 function sameDatabase(left, right) {

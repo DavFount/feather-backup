@@ -60,7 +60,12 @@ async function start() {
       console.log(`[feather-backup] ${JSON.stringify(sanitizedState(manager.state))}`);
       return;
     }
-    console.log('[feather-backup] commands: backup doctor | now [reason] | status | keygen');
+    if (command === 'verify') {
+      if (source !== 0) return deny(source, 'restore verification is console-only');
+      manager.verifyLatest().then((result) => console.log(`[feather-backup] ${JSON.stringify(publicResult(result))}`));
+      return;
+    }
+    console.log('[feather-backup] commands: backup doctor | now [reason] | status | verify | keygen');
   }, false);
 
   global.exports('RunBackup', (reason, callback) => {
@@ -99,6 +104,10 @@ function publicResult(result) {
     jobId: result.jobId,
     bytes: result.bytes,
     artifactSha256: result.artifactSha256,
+    tables: result.tables,
+    rows: result.rows,
+    restoreStatus: result.restoreStatus,
+    durationMs: result.durationMs,
     error: result.error,
   };
 }

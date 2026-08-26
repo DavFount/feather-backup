@@ -20517,6 +20517,7 @@ ${msg}:
         if (typeof getConvar !== "function") throw new Error("GetConvar is unavailable");
         const get2 = (name, fallback2 = "") => String(getConvar(name, String(fallback2)) ?? fallback2);
         const connectionRaw = get2("backup_connection_string") || get2("mysql_connection_string");
+        const verifyConnectionRaw = get2("backup_verify_connection_string");
         const r2Enabled = parseBoolean2(get2("backup_r2_enabled", "false"), "backup_r2_enabled");
         const r22 = {
           enabled: r2Enabled,
@@ -20533,6 +20534,7 @@ ${msg}:
         return {
           serverId: requireIdentifier(get2("backup_server_id", "server-01"), "backup_server_id"),
           connection: parseConnectionString(connectionRaw),
+          verifyConnection: verifyConnectionRaw ? parseConnectionString(verifyConnectionRaw) : null,
           encryptionKey: parseKey(get2("backup_encryption_key")),
           requireTransactional: parseBoolean2(get2("backup_require_transactional", "true"), "backup_require_transactional"),
           stagingResource: requireIdentifier(get2("backup_staging_resource", "feather-backup"), "backup_staging_resource"),
@@ -20540,6 +20542,7 @@ ${msg}:
           onStart: parseBoolean2(get2("backup_on_start", "false"), "backup_on_start"),
           timeoutMinutes: parseInteger(get2("backup_timeout_minutes", "60"), "backup_timeout_minutes", 1, 1440),
           insertTargetBytes: parseInteger(get2("backup_insert_target_bytes", "524288"), "backup_insert_target_bytes", 16384, 4 * 1024 * 1024),
+          restoreVerifyEvery: parseInteger(get2("backup_restore_verify_every", "7"), "backup_restore_verify_every", 0, 1e4),
           r2: r22,
           discord: {
             webhook: optionalUrl(get2("backup_discord_webhook"), "backup_discord_webhook"),
@@ -20640,80 +20643,150 @@ ${msg}:
     }
   });
 
-  // server/doctor.js
-  var require_doctor = __commonJS({
-    "server/doctor.js"(exports, module) {
+  // server/dump/framing.js
+  var require_framing = __commonJS({
+    "server/dump/framing.js"(exports, module) {
       "use strict";
-      var fs = __require("node:fs/promises");
-      var { safeConnectionSummary } = require_connection_string();
-      var { prepareStaging } = require_staging();
-      async function runDoctor({ config, stagingDirectory, mysql, r2Target }) {
-        const checks = [];
-        checks.push(check(Number(process.versions.node.split(".")[0]) >= 22, "Node runtime", process.version, "Node 22 is required"));
-        checks.push({ status: "OK", name: "Database configuration", detail: JSON.stringify(safeConnectionSummary(config.connection)) });
-        checks.push(check(config.encryptionKey?.length === 32, "Encryption key", "configured", "missing or invalid"));
-        try {
-          await prepareStaging(stagingDirectory);
-          const stats = await fs.statfs(stagingDirectory);
-          checks.push({ status: "OK", name: "Staging", detail: `${stagingDirectory} (${Number(stats.bavail) * Number(stats.bsize)} bytes free)` });
-        } catch (error2) {
-          checks.push({ status: "FAIL", name: "Staging", detail: sanitizeError(error2) });
-        }
-        let connection;
-        try {
-          connection = mysql.createConnection(mysqlOptions(config.connection.config));
-          const promiseConnection = connection.promise();
-          const [[version]] = await promiseConnection.query("SELECT VERSION() AS version");
-          const [[counts]] = await promiseConnection.query(
-            `SELECT COUNT(*) AS tableCount,
-              SUM(CASE WHEN ENGINE NOT IN ('InnoDB', 'NDBCLUSTER') THEN 1 ELSE 0 END) AS nontransactionalCount
-         FROM information_schema.TABLES
-        WHERE TABLE_SCHEMA = ? AND TABLE_TYPE = 'BASE TABLE'`,
-            [config.connection.config.database]
-          );
-          const nontransactional = Number(counts.nontransactionalCount || 0);
-          checks.push({ status: "OK", name: "Database", detail: `${version.version}; ${counts.tableCount} base tables` });
-          checks.push({
-            status: nontransactional ? config.requireTransactional ? "FAIL" : "WARN" : "OK",
-            name: "Storage engines",
-            detail: nontransactional ? `${nontransactional} nontransactional table(s)` : "all base tables transactional"
-          });
-        } catch (error2) {
-          checks.push({ status: "FAIL", name: "Database", detail: sanitizeError(error2) });
-        } finally {
-          connection?.destroy();
-        }
-        if (r2Target) {
-          try {
-            await r2Target.healthcheck();
-            checks.push({ status: "OK", name: "Cloudflare R2", detail: "test object round trip succeeded" });
-          } catch (error2) {
-            checks.push({ status: "FAIL", name: "Cloudflare R2", detail: sanitizeError(error2) });
-          }
-        } else {
-          checks.push({ status: "WARN", name: "Cloudflare R2", detail: "disabled; staged artifacts are not durable off-box backups" });
-        }
-        checks.push({ status: config.discord.webhook ? "OK" : "WARN", name: "Discord", detail: config.discord.webhook ? "configured" : "disabled" });
-        checks.push({ status: config.healthcheckUrl ? "OK" : "WARN", name: "Dead-man monitor", detail: config.healthcheckUrl ? "configured" : "disabled" });
-        return checks;
+      var PREFIX = Buffer.from("FTHRSTMT1 ");
+      function encodeRecord(value) {
+        const body = Buffer.isBuffer(value) ? value : Buffer.from(String(value), "utf8");
+        return Buffer.concat([PREFIX, Buffer.from(String(body.length)), Buffer.from("\n"), body]);
       }
-      function mysqlOptions(config) {
+      async function* decodeRecords(source) {
+        let buffered = Buffer.alloc(0);
+        for await (const chunk of source) {
+          buffered = Buffer.concat([buffered, Buffer.from(chunk)]);
+          while (true) {
+            const newline = buffered.indexOf(10);
+            if (newline < 0) break;
+            const header = buffered.subarray(0, newline).toString("ascii");
+            const match = /^FTHRSTMT1 ([0-9]+)$/.exec(header);
+            if (!match) throw new Error("invalid statement record header");
+            const length = Number(match[1]);
+            if (!Number.isSafeInteger(length)) throw new Error("statement record is too large");
+            const end = newline + 1 + length;
+            if (buffered.length < end) break;
+            yield buffered.subarray(newline + 1, end);
+            buffered = buffered.subarray(end);
+          }
+        }
+        if (buffered.length) throw new Error("truncated statement record");
+      }
+      module.exports = { encodeRecord, decodeRecords };
+    }
+  });
+
+  // server/artifact/format.js
+  var require_format = __commonJS({
+    "server/artifact/format.js"(exports, module) {
+      "use strict";
+      var MAGIC = Buffer.from("FTHRBAK1");
+      var VERSION = 1;
+      var AAD_LENGTH = 22;
+      var TAG_LENGTH = 16;
+      var HEADER_LENGTH = AAD_LENGTH + TAG_LENGTH;
+      function createHeader(iv, flags = 0) {
+        if (!Buffer.isBuffer(iv) || iv.length !== 12) throw new Error("artifact IV must be 12 bytes");
+        return Buffer.concat([MAGIC, Buffer.from([VERSION, flags]), iv, Buffer.alloc(TAG_LENGTH)]);
+      }
+      function parseHeader(buffer) {
+        if (buffer.length < HEADER_LENGTH) throw new Error("artifact header is truncated");
+        if (!buffer.subarray(0, MAGIC.length).equals(MAGIC)) throw new Error("artifact magic is invalid");
+        if (buffer[MAGIC.length] !== VERSION) throw new Error(`unsupported artifact version ${buffer[MAGIC.length]}`);
         return {
-          ...config,
-          dateStrings: ["DATE", "DATETIME", "TIMESTAMP", "TIME"],
-          supportBigNumbers: true,
-          bigNumberStrings: true,
-          multipleStatements: false
+          aad: buffer.subarray(0, AAD_LENGTH),
+          iv: buffer.subarray(10, 22),
+          tag: buffer.subarray(AAD_LENGTH, HEADER_LENGTH),
+          flags: buffer[9]
         };
       }
-      function check(condition, name, success, failure) {
-        return { status: condition ? "OK" : "FAIL", name, detail: condition ? success : failure };
+      module.exports = { MAGIC, VERSION, AAD_LENGTH, TAG_LENGTH, HEADER_LENGTH, createHeader, parseHeader };
+    }
+  });
+
+  // server/artifact/read.js
+  var require_read = __commonJS({
+    "server/artifact/read.js"(exports, module) {
+      "use strict";
+      var crypto2 = __require("node:crypto");
+      var fs = __require("node:fs");
+      var fsp = __require("node:fs/promises");
+      var zlib2 = __require("node:zlib");
+      var { PassThrough: PassThrough2 } = __require("node:stream");
+      var { pipeline } = __require("node:stream/promises");
+      var { decodeRecords } = require_framing();
+      var { HEADER_LENGTH, parseHeader } = require_format();
+      async function* readArtifactRecords(filePath, key) {
+        if (!Buffer.isBuffer(key) || key.length !== 32) throw new Error("artifact key must be 32 bytes");
+        const handle = await fsp.open(filePath, "r");
+        const headerBuffer = Buffer.alloc(HEADER_LENGTH);
+        try {
+          const { bytesRead } = await handle.read(headerBuffer, 0, HEADER_LENGTH, 0);
+          if (bytesRead !== HEADER_LENGTH) throw new Error("artifact header is truncated");
+        } finally {
+          await handle.close();
+        }
+        const header = parseHeader(headerBuffer);
+        const decipher = crypto2.createDecipheriv("aes-256-gcm", key, header.iv);
+        decipher.setAAD(header.aad);
+        decipher.setAuthTag(header.tag);
+        const plaintext = new PassThrough2();
+        const streamPromise = pipeline(
+          fs.createReadStream(filePath, { start: HEADER_LENGTH }),
+          decipher,
+          zlib2.createGunzip(),
+          plaintext
+        );
+        streamPromise.catch(() => {
+        });
+        try {
+          for await (const record of decodeRecords(plaintext)) yield record;
+          await streamPromise;
+        } catch (error2) {
+          await streamPromise.catch(() => {
+          });
+          throw error2;
+        }
       }
-      function sanitizeError(error2) {
-        const code = error2?.code ? `${error2.code}: ` : "";
-        return `${code}${String(error2?.message || error2).replace(/mysql:\/\/[^\s]+/gi, "mysql://***")}`;
+      module.exports = { readArtifactRecords };
+    }
+  });
+
+  // server/artifact/verify.js
+  var require_verify = __commonJS({
+    "server/artifact/verify.js"(exports, module) {
+      "use strict";
+      var crypto2 = __require("node:crypto");
+      var fs = __require("node:fs");
+      var { pipeline } = __require("node:stream/promises");
+      var { encodeRecord } = require_framing();
+      var { readArtifactRecords } = require_read();
+      async function verifyArtifact(filePath, key) {
+        const hash = crypto2.createHash("sha256");
+        let previous = null;
+        let recordCount = 0;
+        for await (const record of readArtifactRecords(filePath, key)) {
+          if (previous !== null) hash.update(encodeRecord(previous));
+          previous = Buffer.from(record);
+          recordCount += 1;
+        }
+        if (!previous) throw new Error("artifact contains no records");
+        let manifest;
+        try {
+          manifest = JSON.parse(previous.toString("utf8"));
+        } catch {
+          throw new Error("artifact manifest is invalid");
+        }
+        if (manifest.kind !== "manifest") throw new Error("artifact final record is not a manifest");
+        if (hash.digest("hex") !== manifest.sqlRecordsSha256) throw new Error("artifact SQL record hash does not match manifest");
+        return { manifest, recordCount };
       }
-      module.exports = { runDoctor, mysqlOptions, sanitizeError };
+      async function hashFile(filePath) {
+        const hash = crypto2.createHash("sha256");
+        await pipeline(fs.createReadStream(filePath), hash);
+        return hash.digest("hex");
+      }
+      module.exports = { verifyArtifact, hashFile };
     }
   });
 
@@ -20796,39 +20869,6 @@ ${msg}:
         return crypto2.createHash("sha256").update(JSON.stringify(canonical)).digest("hex");
       }
       module.exports = { captureSchema, schemaFingerprint };
-    }
-  });
-
-  // server/dump/framing.js
-  var require_framing = __commonJS({
-    "server/dump/framing.js"(exports, module) {
-      "use strict";
-      var PREFIX = Buffer.from("FTHRSTMT1 ");
-      function encodeRecord(value) {
-        const body = Buffer.isBuffer(value) ? value : Buffer.from(String(value), "utf8");
-        return Buffer.concat([PREFIX, Buffer.from(String(body.length)), Buffer.from("\n"), body]);
-      }
-      async function* decodeRecords(source) {
-        let buffered = Buffer.alloc(0);
-        for await (const chunk of source) {
-          buffered = Buffer.concat([buffered, Buffer.from(chunk)]);
-          while (true) {
-            const newline = buffered.indexOf(10);
-            if (newline < 0) break;
-            const header = buffered.subarray(0, newline).toString("ascii");
-            const match = /^FTHRSTMT1 ([0-9]+)$/.exec(header);
-            if (!match) throw new Error("invalid statement record header");
-            const length = Number(match[1]);
-            if (!Number.isSafeInteger(length)) throw new Error("statement record is too large");
-            const end = newline + 1 + length;
-            if (buffered.length < end) break;
-            yield buffered.subarray(newline + 1, end);
-            buffered = buffered.subarray(end);
-          }
-        }
-        if (buffered.length) throw new Error("truncated statement record");
-      }
-      module.exports = { encodeRecord, decodeRecords };
     }
   });
 
@@ -20945,31 +20985,269 @@ ${msg}:
     }
   });
 
-  // server/artifact/format.js
-  var require_format = __commonJS({
-    "server/artifact/format.js"(exports, module) {
+  // server/connection-options.js
+  var require_connection_options = __commonJS({
+    "server/connection-options.js"(exports, module) {
       "use strict";
-      var MAGIC = Buffer.from("FTHRBAK1");
-      var VERSION = 1;
-      var AAD_LENGTH = 22;
-      var TAG_LENGTH = 16;
-      var HEADER_LENGTH = AAD_LENGTH + TAG_LENGTH;
-      function createHeader(iv, flags = 0) {
-        if (!Buffer.isBuffer(iv) || iv.length !== 12) throw new Error("artifact IV must be 12 bytes");
-        return Buffer.concat([MAGIC, Buffer.from([VERSION, flags]), iv, Buffer.alloc(TAG_LENGTH)]);
-      }
-      function parseHeader(buffer) {
-        if (buffer.length < HEADER_LENGTH) throw new Error("artifact header is truncated");
-        if (!buffer.subarray(0, MAGIC.length).equals(MAGIC)) throw new Error("artifact magic is invalid");
-        if (buffer[MAGIC.length] !== VERSION) throw new Error(`unsupported artifact version ${buffer[MAGIC.length]}`);
+      function mysqlOptions(config) {
         return {
-          aad: buffer.subarray(0, AAD_LENGTH),
-          iv: buffer.subarray(10, 22),
-          tag: buffer.subarray(AAD_LENGTH, HEADER_LENGTH),
-          flags: buffer[9]
+          ...config,
+          dateStrings: ["DATE", "DATETIME", "TIMESTAMP", "TIME"],
+          supportBigNumbers: true,
+          bigNumberStrings: true,
+          multipleStatements: false
         };
       }
-      module.exports = { MAGIC, VERSION, AAD_LENGTH, TAG_LENGTH, HEADER_LENGTH, createHeader, parseHeader };
+      module.exports = { mysqlOptions };
+    }
+  });
+
+  // server/verify/restore.js
+  var require_restore = __commonJS({
+    "server/verify/restore.js"(exports, module) {
+      "use strict";
+      var mysql = require_mysql2();
+      var { verifyArtifact } = require_verify();
+      var { readArtifactRecords } = require_read();
+      var { captureSchema } = require_schema();
+      var { dumpTable } = require_portable();
+      var { quoteIdentifier } = require_encode_value();
+      var { mysqlOptions } = require_connection_options();
+      async function verifyRestore({ artifactPath, key, liveConfig, scratchConfig, insertTargetBytes = 512 * 1024 }) {
+        assertDifferentDatabases(liveConfig, scratchConfig);
+        const { manifest } = await verifyArtifact(artifactPath, key);
+        const scratch = mysql.createConnection(mysqlOptions(scratchConfig));
+        const promiseScratch = scratch.promise();
+        const lockName = `feather-backup:${scratchConfig.database}`.slice(0, 64);
+        let locked = false;
+        let safeToClean = false;
+        try {
+          await assertServerIdentityIsSafe(liveConfig, scratchConfig);
+          const [[lock]] = await promiseScratch.query("SELECT GET_LOCK(?, 0) AS acquired", [lockName]);
+          if (Number(lock.acquired) !== 1) throw restoreError("VERIFY_BUSY", "scratch database is already being verified");
+          locked = true;
+          await assertScratchEmpty(promiseScratch, scratchConfig.database);
+          safeToClean = true;
+          await restoreStatements(artifactPath, key, promiseScratch);
+          const schema = await captureSchema(promiseScratch, scratchConfig.database);
+          if (schema.fingerprint !== manifest.consistency.schemaFingerprint) {
+            throw restoreError("SCHEMA_MISMATCH", "restored schema fingerprint differs from the backup manifest");
+          }
+          let rows = 0;
+          for (const table of schema.tables) {
+            const expected = manifest.tables[table.tableName];
+            if (!expected) throw restoreError("TABLE_MISMATCH", `restored table ${table.tableName} is absent from the manifest`);
+            const actual = await dumpTable({
+              connection: scratch,
+              table,
+              writer: async () => {
+              },
+              insertTargetBytes
+            });
+            if (actual.rows !== expected.rows) {
+              throw restoreError("ROW_COUNT_MISMATCH", `${table.tableName}: expected ${expected.rows} rows, restored ${actual.rows}`);
+            }
+            if (actual.contentSha256 !== expected.contentSha256) {
+              throw restoreError("CONTENT_MISMATCH", `${table.tableName}: restored content digest differs`);
+            }
+            rows += actual.rows;
+          }
+          if (schema.tables.length !== Object.keys(manifest.tables).length) {
+            throw restoreError("TABLE_MISMATCH", "restored table count differs from the manifest");
+          }
+          return { ok: true, tables: schema.tables.length, rows, schemaFingerprint: schema.fingerprint };
+        } finally {
+          try {
+            if (safeToClean) await cleanScratchDatabase(promiseScratch, scratchConfig.database);
+          } finally {
+            if (locked) await promiseScratch.query("SELECT RELEASE_LOCK(?)", [lockName]).catch(() => {
+            });
+            scratch.destroy();
+          }
+        }
+      }
+      async function restoreStatements(artifactPath, key, connection) {
+        let index = 0;
+        let pending = null;
+        for await (const record of readArtifactRecords(artifactPath, key)) {
+          const text = record.toString("utf8");
+          if (index === 0) {
+            let format2;
+            try {
+              format2 = JSON.parse(text);
+            } catch {
+              throw restoreError("FORMAT_INVALID", "portable format record is invalid");
+            }
+            if (format2.kind !== "format" || format2.version !== 1) throw restoreError("FORMAT_UNSUPPORTED", "portable backup format is unsupported");
+            index += 1;
+            continue;
+          }
+          if (pending !== null) await connection.query(pending);
+          pending = text;
+          index += 1;
+        }
+        if (!pending) throw restoreError("MANIFEST_INVALID", "backup contains no manifest");
+        let manifest;
+        try {
+          manifest = JSON.parse(pending);
+        } catch {
+          throw restoreError("MANIFEST_INVALID", "final record is not a manifest");
+        }
+        if (manifest.kind !== "manifest") throw restoreError("MANIFEST_INVALID", "final record is not a manifest");
+      }
+      async function assertScratchEmpty(connection, database) {
+        const [[result]] = await connection.query(
+          `SELECT COUNT(*) AS objectCount
+       FROM information_schema.TABLES
+      WHERE TABLE_SCHEMA = ?`,
+          [database]
+        );
+        if (Number(result.objectCount) !== 0) throw restoreError("SCRATCH_NOT_EMPTY", "scratch database must be empty");
+      }
+      async function cleanScratchDatabase(connection, database) {
+        const [objects] = await connection.query(
+          `SELECT TABLE_NAME AS tableName, TABLE_TYPE AS tableType
+       FROM information_schema.TABLES
+      WHERE TABLE_SCHEMA = ?
+      ORDER BY CASE WHEN TABLE_TYPE = 'VIEW' THEN 0 ELSE 1 END`,
+          [database]
+        );
+        await connection.query("SET FOREIGN_KEY_CHECKS = 0");
+        try {
+          for (const object of objects) {
+            const kind = object.tableType === "VIEW" ? "VIEW" : "TABLE";
+            await connection.query(`DROP ${kind} IF EXISTS ${quoteIdentifier(object.tableName)}`);
+          }
+        } finally {
+          await connection.query("SET FOREIGN_KEY_CHECKS = 1").catch(() => {
+          });
+        }
+        await assertScratchEmpty(connection, database);
+      }
+      function assertDifferentDatabases(live, scratch) {
+        if (!live?.database || !scratch?.database) throw restoreError("VERIFY_CONFIG", "both database names are required");
+        if (canonicalEndpoint(live) === canonicalEndpoint(scratch) && live.database.toLowerCase() === scratch.database.toLowerCase()) {
+          throw restoreError("LIVE_DATABASE_GUARD", "scratch connection resolves to the live database");
+        }
+      }
+      async function assertServerIdentityIsSafe(liveConfig, scratchConfig) {
+        const live = mysql.createConnection(mysqlOptions(liveConfig));
+        const scratch = mysql.createConnection(mysqlOptions(scratchConfig));
+        try {
+          const [[liveIdentity]] = await live.promise().query("SELECT @@hostname AS hostname, @@port AS port, DATABASE() AS databaseName");
+          const [[scratchIdentity]] = await scratch.promise().query("SELECT @@hostname AS hostname, @@port AS port, DATABASE() AS databaseName");
+          if (String(liveIdentity.hostname).toLowerCase() === String(scratchIdentity.hostname).toLowerCase() && Number(liveIdentity.port) === Number(scratchIdentity.port) && String(liveIdentity.databaseName).toLowerCase() === String(scratchIdentity.databaseName).toLowerCase()) {
+            throw restoreError("LIVE_DATABASE_GUARD", "scratch connection identifies itself as the live database");
+          }
+        } finally {
+          live.destroy();
+          scratch.destroy();
+        }
+      }
+      function canonicalEndpoint(config) {
+        if (config.socketPath) return `socket:${String(config.socketPath).toLowerCase()}`;
+        let host = String(config.host || "").toLowerCase();
+        if (["localhost", "127.0.0.1", "::1", "[::1]"].includes(host)) host = "loopback";
+        return `${host}:${Number(config.port || 3306)}`;
+      }
+      function restoreError(code, message) {
+        const error2 = new Error(message);
+        error2.code = code;
+        return error2;
+      }
+      module.exports = {
+        verifyRestore,
+        restoreStatements,
+        assertScratchEmpty,
+        cleanScratchDatabase,
+        assertDifferentDatabases,
+        canonicalEndpoint
+      };
+    }
+  });
+
+  // server/doctor.js
+  var require_doctor = __commonJS({
+    "server/doctor.js"(exports, module) {
+      "use strict";
+      var fs = __require("node:fs/promises");
+      var { safeConnectionSummary } = require_connection_string();
+      var { prepareStaging } = require_staging();
+      var { assertDifferentDatabases, assertScratchEmpty } = require_restore();
+      var { mysqlOptions } = require_connection_options();
+      async function runDoctor({ config, stagingDirectory, mysql, r2Target }) {
+        const checks = [];
+        checks.push(check(Number(process.versions.node.split(".")[0]) >= 22, "Node runtime", process.version, "Node 22 is required"));
+        checks.push({ status: "OK", name: "Database configuration", detail: JSON.stringify(safeConnectionSummary(config.connection)) });
+        checks.push(check(config.encryptionKey?.length === 32, "Encryption key", "configured", "missing or invalid"));
+        try {
+          await prepareStaging(stagingDirectory);
+          const stats = await fs.statfs(stagingDirectory);
+          checks.push({ status: "OK", name: "Staging", detail: `${stagingDirectory} (${Number(stats.bavail) * Number(stats.bsize)} bytes free)` });
+        } catch (error2) {
+          checks.push({ status: "FAIL", name: "Staging", detail: sanitizeError(error2) });
+        }
+        let connection;
+        try {
+          connection = mysql.createConnection(mysqlOptions(config.connection.config));
+          const promiseConnection = connection.promise();
+          const [[version]] = await promiseConnection.query("SELECT VERSION() AS version");
+          const [[counts]] = await promiseConnection.query(
+            `SELECT COUNT(*) AS tableCount,
+              SUM(CASE WHEN ENGINE NOT IN ('InnoDB', 'NDBCLUSTER') THEN 1 ELSE 0 END) AS nontransactionalCount
+         FROM information_schema.TABLES
+        WHERE TABLE_SCHEMA = ? AND TABLE_TYPE = 'BASE TABLE'`,
+            [config.connection.config.database]
+          );
+          const nontransactional = Number(counts.nontransactionalCount || 0);
+          checks.push({ status: "OK", name: "Database", detail: `${version.version}; ${counts.tableCount} base tables` });
+          checks.push({
+            status: nontransactional ? config.requireTransactional ? "FAIL" : "WARN" : "OK",
+            name: "Storage engines",
+            detail: nontransactional ? `${nontransactional} nontransactional table(s)` : "all base tables transactional"
+          });
+        } catch (error2) {
+          checks.push({ status: "FAIL", name: "Database", detail: sanitizeError(error2) });
+        } finally {
+          connection?.destroy();
+        }
+        if (config.verifyConnection) {
+          let scratch;
+          try {
+            assertDifferentDatabases(config.connection.config, config.verifyConnection.config);
+            scratch = mysql.createConnection(mysqlOptions(config.verifyConnection.config));
+            await assertScratchEmpty(scratch.promise(), config.verifyConnection.config.database);
+            checks.push({ status: "OK", name: "Restore scratch database", detail: "reachable, distinct from live, and empty" });
+          } catch (error2) {
+            checks.push({ status: "FAIL", name: "Restore scratch database", detail: sanitizeError(error2) });
+          } finally {
+            scratch?.destroy();
+          }
+        } else {
+          checks.push({ status: "WARN", name: "Restore scratch database", detail: "not configured" });
+        }
+        if (r2Target) {
+          try {
+            await r2Target.healthcheck();
+            checks.push({ status: "OK", name: "Cloudflare R2", detail: "test object round trip succeeded" });
+          } catch (error2) {
+            checks.push({ status: "FAIL", name: "Cloudflare R2", detail: sanitizeError(error2) });
+          }
+        } else {
+          checks.push({ status: "WARN", name: "Cloudflare R2", detail: "disabled; staged artifacts are not durable off-box backups" });
+        }
+        checks.push({ status: config.discord.webhook ? "OK" : "WARN", name: "Discord", detail: config.discord.webhook ? "configured" : "disabled" });
+        checks.push({ status: config.healthcheckUrl ? "OK" : "WARN", name: "Dead-man monitor", detail: config.healthcheckUrl ? "configured" : "disabled" });
+        return checks;
+      }
+      function check(condition, name, success, failure) {
+        return { status: condition ? "OK" : "FAIL", name, detail: condition ? success : failure };
+      }
+      function sanitizeError(error2) {
+        const code = error2?.code ? `${error2.code}: ` : "";
+        return `${code}${String(error2?.message || error2).replace(/mysql:\/\/[^\s]+/gi, "mysql://***")}`;
+      }
+      module.exports = { runDoctor, sanitizeError };
     }
   });
 
@@ -21021,92 +21299,6 @@ ${msg}:
     }
   });
 
-  // server/artifact/read.js
-  var require_read = __commonJS({
-    "server/artifact/read.js"(exports, module) {
-      "use strict";
-      var crypto2 = __require("node:crypto");
-      var fs = __require("node:fs");
-      var fsp = __require("node:fs/promises");
-      var zlib2 = __require("node:zlib");
-      var { PassThrough: PassThrough2 } = __require("node:stream");
-      var { pipeline } = __require("node:stream/promises");
-      var { decodeRecords } = require_framing();
-      var { HEADER_LENGTH, parseHeader } = require_format();
-      async function* readArtifactRecords(filePath, key) {
-        if (!Buffer.isBuffer(key) || key.length !== 32) throw new Error("artifact key must be 32 bytes");
-        const handle = await fsp.open(filePath, "r");
-        const headerBuffer = Buffer.alloc(HEADER_LENGTH);
-        try {
-          const { bytesRead } = await handle.read(headerBuffer, 0, HEADER_LENGTH, 0);
-          if (bytesRead !== HEADER_LENGTH) throw new Error("artifact header is truncated");
-        } finally {
-          await handle.close();
-        }
-        const header = parseHeader(headerBuffer);
-        const decipher = crypto2.createDecipheriv("aes-256-gcm", key, header.iv);
-        decipher.setAAD(header.aad);
-        decipher.setAuthTag(header.tag);
-        const plaintext = new PassThrough2();
-        const streamPromise = pipeline(
-          fs.createReadStream(filePath, { start: HEADER_LENGTH }),
-          decipher,
-          zlib2.createGunzip(),
-          plaintext
-        );
-        streamPromise.catch(() => {
-        });
-        try {
-          for await (const record of decodeRecords(plaintext)) yield record;
-          await streamPromise;
-        } catch (error2) {
-          await streamPromise.catch(() => {
-          });
-          throw error2;
-        }
-      }
-      module.exports = { readArtifactRecords };
-    }
-  });
-
-  // server/artifact/verify.js
-  var require_verify = __commonJS({
-    "server/artifact/verify.js"(exports, module) {
-      "use strict";
-      var crypto2 = __require("node:crypto");
-      var fs = __require("node:fs");
-      var { pipeline } = __require("node:stream/promises");
-      var { encodeRecord } = require_framing();
-      var { readArtifactRecords } = require_read();
-      async function verifyArtifact(filePath, key) {
-        const hash = crypto2.createHash("sha256");
-        let previous = null;
-        let recordCount = 0;
-        for await (const record of readArtifactRecords(filePath, key)) {
-          if (previous !== null) hash.update(encodeRecord(previous));
-          previous = Buffer.from(record);
-          recordCount += 1;
-        }
-        if (!previous) throw new Error("artifact contains no records");
-        let manifest;
-        try {
-          manifest = JSON.parse(previous.toString("utf8"));
-        } catch {
-          throw new Error("artifact manifest is invalid");
-        }
-        if (manifest.kind !== "manifest") throw new Error("artifact final record is not a manifest");
-        if (hash.digest("hex") !== manifest.sqlRecordsSha256) throw new Error("artifact SQL record hash does not match manifest");
-        return { manifest, recordCount };
-      }
-      async function hashFile(filePath) {
-        const hash = crypto2.createHash("sha256");
-        await pipeline(fs.createReadStream(filePath), hash);
-        return hash.digest("hex");
-      }
-      module.exports = { verifyArtifact, hashFile };
-    }
-  });
-
   // server/state.js
   var require_state = __commonJS({
     "server/state.js"(exports, module) {
@@ -21120,6 +21312,9 @@ ${msg}:
         lastSuccessfulAt: null,
         lastRemoteSuccessfulAt: null,
         lastRestoreVerifiedAt: null,
+        lastRestoreVerification: null,
+        successfulLocalBackups: 0,
+        lastArtifact: null,
         currentJob: null,
         pendingUploads: []
       });
@@ -57536,7 +57731,8 @@ to input.params.ContentLength in bytes.
           ["Artifact", result.bytes == null ? "not created" : `${result.bytes} bytes`],
           ["Tables / rows", result.tables == null ? "n/a" : `${result.tables} / ${result.rows}`],
           ["Local", result.localStatus || "n/a"],
-          ["R2", result.remoteStatus || "disabled"]
+          ["R2", result.remoteStatus || "disabled"],
+          ["Restore verification", result.restoreStatus || "not run"]
         ];
         if (result.error?.message) values.push(["Error", result.error.message.slice(0, 1e3)]);
         return values.map(([name, value]) => ({ name, value: String(value).slice(0, 1024), inline: true }));
@@ -57591,12 +57787,14 @@ to input.params.ContentLength in bytes.
       var { createPortableDump } = require_portable();
       var { createEncryptedArtifact } = require_create();
       var { verifyArtifact, hashFile } = require_verify();
-      var { mysqlOptions, sanitizeError } = require_doctor();
+      var { sanitizeError } = require_doctor();
+      var { mysqlOptions } = require_connection_options();
       var { artifactPaths, prepareStaging } = require_staging();
       var { loadState, saveState } = require_state();
       var { R2Target } = require_r2();
       var { notifyDiscord } = require_discord();
       var { pingHealthcheck } = require_healthchecks();
+      var { verifyRestore } = require_restore();
       var BackupManager = class {
         constructor({ config, stagingDirectory, resourceVersion = "0.1.0", logger: logger2 = console, r2Target }) {
           this.config = config;
@@ -57606,6 +57804,7 @@ to input.params.ContentLength in bytes.
           this.r2Target = r2Target || (config.r2.enabled ? new R2Target(config.r2) : null);
           this.running = null;
           this.retrying = null;
+          this.verifying = null;
           this.state = null;
         }
         async initialize() {
@@ -57618,7 +57817,7 @@ to input.params.ContentLength in bytes.
           }
         }
         async run(reason = "manual") {
-          if (this.running) return { ok: false, code: "BUSY", jobId: this.state.currentJob?.id };
+          if (this.running || this.verifying) return { ok: false, code: "BUSY", jobId: this.state.currentJob?.id };
           this.running = this.#run(reason);
           try {
             return await this.running;
@@ -57627,12 +57826,66 @@ to input.params.ContentLength in bytes.
           }
         }
         async retryPendingUploads() {
-          if (!this.r2Target || this.running || this.retrying || !this.state.pendingUploads.length) return;
+          if (!this.r2Target || this.running || this.retrying || this.verifying || !this.state.pendingUploads.length) return;
           this.retrying = this.#retryPendingUploads();
           try {
             await this.retrying;
           } finally {
             this.retrying = null;
+          }
+        }
+        async verifyLatest() {
+          if (this.running || this.retrying || this.verifying) return { ok: false, code: "BUSY" };
+          this.verifying = this.#verifyLatest();
+          try {
+            return await this.verifying;
+          } finally {
+            this.verifying = null;
+          }
+        }
+        async #verifyLatest() {
+          if (!this.config.verifyConnection) return { ok: false, code: "VERIFY_NOT_CONFIGURED", error: { message: "backup_verify_connection_string is not configured" } };
+          if (!this.state.lastArtifact?.path) return { ok: false, code: "NO_ARTIFACT", error: { message: "no local artifact is recorded" } };
+          const startedAt = Date.now();
+          try {
+            const verification = await verifyRestore({
+              artifactPath: this.state.lastArtifact.path,
+              key: this.config.encryptionKey,
+              liveConfig: this.config.connection.config,
+              scratchConfig: this.config.verifyConnection.config,
+              insertTargetBytes: this.config.insertTargetBytes
+            });
+            this.state.lastRestoreVerifiedAt = (/* @__PURE__ */ new Date()).toISOString();
+            this.state.lastRestoreVerification = { status: "SUCCESS", at: this.state.lastRestoreVerifiedAt, jobId: this.state.lastArtifact.jobId };
+            this.state.lastArtifact.restoreVerifiedAt = this.state.lastRestoreVerifiedAt;
+            await saveState(this.stagingDirectory, this.state);
+            const result = {
+              ok: true,
+              status: "SUCCESS",
+              jobId: this.state.lastArtifact.jobId,
+              reason: "manual restore verification",
+              restoreStatus: `verified (${verification.tables} tables / ${verification.rows} rows)`,
+              durationMs: Date.now() - startedAt,
+              ...verification
+            };
+            await safeSideEffect(() => notifyDiscord(this.config.discord, result), this.logger, "Discord verification notification");
+            return result;
+          } catch (error2) {
+            const safeError = { code: error2.code || "VERIFY_FAILED", message: sanitizeError(error2) };
+            this.state.lastRestoreVerification = { status: "FAILED", at: (/* @__PURE__ */ new Date()).toISOString(), jobId: this.state.lastArtifact.jobId, error: safeError };
+            await saveState(this.stagingDirectory, this.state).catch(() => {
+            });
+            const result = {
+              ok: false,
+              status: "FAILED",
+              jobId: this.state.lastArtifact.jobId,
+              reason: "manual restore verification",
+              restoreStatus: "failed",
+              durationMs: Date.now() - startedAt,
+              error: safeError
+            };
+            await safeSideEffect(() => notifyDiscord(this.config.discord, result), this.logger, "Discord verification notification");
+            return result;
           }
         }
         async #retryPendingUploads() {
@@ -57691,6 +57944,37 @@ to input.params.ContentLength in bytes.
             const stat = await fs.stat(paths.completed);
             const artifactSha256 = await hashFile(paths.completed);
             this.state.lastLocalSuccessfulAt = (/* @__PURE__ */ new Date()).toISOString();
+            this.state.successfulLocalBackups = Number(this.state.successfulLocalBackups || 0) + 1;
+            this.state.lastArtifact = {
+              jobId: id,
+              path: paths.completed,
+              bytes: stat.size,
+              artifactSha256,
+              createdAt: startedAt.toISOString(),
+              restoreVerifiedAt: null
+            };
+            let restoreStatus = this.config.verifyConnection ? "not scheduled" : "disabled";
+            let restoreError = null;
+            const restoreDue = this.config.verifyConnection && this.config.restoreVerifyEvery > 0 && this.state.successfulLocalBackups % this.config.restoreVerifyEvery === 0;
+            if (restoreDue) {
+              try {
+                const restored = await verifyRestore({
+                  artifactPath: paths.completed,
+                  key: this.config.encryptionKey,
+                  liveConfig: this.config.connection.config,
+                  scratchConfig: this.config.verifyConnection.config,
+                  insertTargetBytes: this.config.insertTargetBytes
+                });
+                restoreStatus = `verified (${restored.tables} tables / ${restored.rows} rows)`;
+                this.state.lastRestoreVerifiedAt = (/* @__PURE__ */ new Date()).toISOString();
+                this.state.lastRestoreVerification = { status: "SUCCESS", at: this.state.lastRestoreVerifiedAt, jobId: id };
+                this.state.lastArtifact.restoreVerifiedAt = this.state.lastRestoreVerifiedAt;
+              } catch (error2) {
+                restoreStatus = "failed";
+                restoreError = { code: error2.code || "VERIFY_FAILED", message: sanitizeError(error2) };
+                this.state.lastRestoreVerification = { status: "FAILED", at: (/* @__PURE__ */ new Date()).toISOString(), jobId: id, error: restoreError };
+              }
+            }
             let remoteStatus = this.r2Target ? "pending" : "disabled";
             let remoteError = null;
             if (this.r2Target) {
@@ -57720,6 +58004,7 @@ to input.params.ContentLength in bytes.
             }
             let status = manifest.warnings.length ? "DEGRADED" : "SUCCESS";
             if (remoteError) status = this.config.r2.required ? "FAILED" : "DEGRADED";
+            if (restoreError) status = "FAILED";
             if (status !== "FAILED") this.state.lastSuccessfulAt = (/* @__PURE__ */ new Date()).toISOString();
             this.state.currentJob = null;
             await saveState(this.stagingDirectory, this.state);
@@ -57737,8 +58022,10 @@ to input.params.ContentLength in bytes.
               localStatus: "verified",
               remoteStatus,
               error: remoteError,
+              restoreStatus,
               durationMs: Date.now() - startedAt.getTime()
             };
+            if (restoreError) result.error = restoreError;
             await this.#signalResult(result);
             return result;
           } catch (error2) {
@@ -57842,7 +58129,12 @@ to input.params.ContentLength in bytes.
             console.log(`[feather-backup] ${JSON.stringify(sanitizedState(manager.state))}`);
             return;
           }
-          console.log("[feather-backup] commands: backup doctor | now [reason] | status | keygen");
+          if (command5 === "verify") {
+            if (source !== 0) return deny(source, "restore verification is console-only");
+            manager.verifyLatest().then((result) => console.log(`[feather-backup] ${JSON.stringify(publicResult(result))}`));
+            return;
+          }
+          console.log("[feather-backup] commands: backup doctor | now [reason] | status | verify | keygen");
         }, false);
         global.exports("RunBackup", (reason, callback) => {
           if (typeof callback !== "function") return;
@@ -57876,6 +58168,10 @@ to input.params.ContentLength in bytes.
           jobId: result.jobId,
           bytes: result.bytes,
           artifactSha256: result.artifactSha256,
+          tables: result.tables,
+          rows: result.rows,
+          restoreStatus: result.restoreStatus,
+          durationMs: result.durationMs,
           error: result.error
         };
       }

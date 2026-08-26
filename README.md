@@ -2,7 +2,7 @@
 
 Standalone encrypted MySQL/MariaDB backups for FiveM and RedM servers.
 
-> **Implementation status:** Phase 2 in progress. Local encrypted base-table backups, artifact verification, R2 upload/retry, Discord notifications, and healthchecks-compatible signaling are implemented. Retention, restore CLI, and the full compatibility matrix are not complete. Do not treat this version as production-ready.
+> **Implementation status:** Phase 3 in progress. Local encrypted base-table backups, artifact verification, R2 upload/retry, notifications, and scratch-database restore verification are implemented. Retention, restore CLI, and the full compatibility matrix are not complete. Do not treat this version as production-ready.
 
 ## Current requirements
 
@@ -75,12 +75,30 @@ set backup_healthcheck_url ""
 
 Artifacts below 64 MiB use a single R2 PUT by default. Larger artifacts use multipart upload with bounded concurrency. A failed upload remains in staging and is recorded for retry on resource start and every 15 minutes while the resource is idle.
 
+## Restore verification
+
+Point restore verification at a dedicated, empty scratch database. Never reuse a schema containing data:
+
+```cfg
+set backup_verify_connection_string "mysql://feather:password@127.0.0.1:3306/feather_backup_verify"
+set backup_restore_verify_every 7
+```
+
+Every seventh locally valid backup is restored into the scratch database and compared with the manifest’s schema fingerprint, table counts, row counts, and content digests. The scratch schema is cleaned afterward. The verifier refuses a connection that identifies as the live database and refuses a nonempty scratch database without deleting anything.
+
+Force verification of the latest locally recorded artifact from the server console:
+
+```text
+backup verify
+```
+
 ## Commands
 
 ```text
 backup doctor
 backup now [reason]
 backup status
+backup verify
 backup keygen
 ```
 
