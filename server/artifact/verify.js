@@ -2,51 +2,18 @@
 
 const crypto = require('node:crypto');
 const fs = require('node:fs');
-const fsp = require('node:fs/promises');
-const zlib = require('node:zlib');
 const { pipeline } = require('node:stream/promises');
-const { PassThrough } = require('node:stream');
-const { decodeRecords, encodeRecord } = require('../dump/framing');
-const { HEADER_LENGTH, parseHeader } = require('./format');
+const { encodeRecord } = require('../dump/framing');
+const { readArtifactRecords } = require('./read');
 
 async function verifyArtifact(filePath, key) {
-  const handle = await fsp.open(filePath, 'r');
-  const headerBuffer = Buffer.alloc(HEADER_LENGTH);
-  try {
-    const { bytesRead } = await handle.read(headerBuffer, 0, HEADER_LENGTH, 0);
-    if (bytesRead !== HEADER_LENGTH) throw new Error('artifact header is truncated');
-  } finally {
-    await handle.close();
-  }
-
-  const header = parseHeader(headerBuffer);
-  const decipher = crypto.createDecipheriv('aes-256-gcm', key, header.iv);
-  decipher.setAAD(header.aad);
-  decipher.setAuthTag(header.tag);
-  const plaintext = new PassThrough();
-  const streamPromise = pipeline(
-    fs.createReadStream(filePath, { start: HEADER_LENGTH }),
-    decipher,
-    zlib.createGunzip(),
-    plaintext,
-  );
-  // Attach a handler immediately; malformed ciphertext can fail before the
-  // async record consumer observes the destination error.
-  streamPromise.catch(() => {});
-
   const hash = crypto.createHash('sha256');
   let previous = null;
   let recordCount = 0;
-  try {
-    for await (const record of decodeRecords(plaintext)) {
-      if (previous !== null) hash.update(encodeRecord(previous));
-      previous = Buffer.from(record);
-      recordCount += 1;
-    }
-    await streamPromise;
-  } catch (error) {
-    await streamPromise.catch(() => {});
-    throw error;
+  for await (const record of readArtifactRecords(filePath, key)) {
+    if (previous !== null) hash.update(encodeRecord(previous));
+    previous = Buffer.from(record);
+    recordCount += 1;
   }
   if (!previous) throw new Error('artifact contains no records');
 

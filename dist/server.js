@@ -20926,19 +20926,20 @@ var require_create = __commonJS({
   }
 });
 
-// server/artifact/verify.js
-var require_verify = __commonJS({
-  "server/artifact/verify.js"(exports2, module2) {
+// server/artifact/read.js
+var require_read = __commonJS({
+  "server/artifact/read.js"(exports2, module2) {
     "use strict";
     var crypto2 = require("node:crypto");
     var fs = require("node:fs");
     var fsp = require("node:fs/promises");
     var zlib = require("node:zlib");
-    var { pipeline } = require("node:stream/promises");
     var { PassThrough } = require("node:stream");
-    var { decodeRecords, encodeRecord } = require_framing();
+    var { pipeline } = require("node:stream/promises");
+    var { decodeRecords } = require_framing();
     var { HEADER_LENGTH, parseHeader } = require_format();
-    async function verifyArtifact(filePath, key) {
+    async function* readArtifactRecords(filePath, key) {
+      if (!Buffer.isBuffer(key) || key.length !== 32) throw new Error("artifact key must be 32 bytes");
       const handle = await fsp.open(filePath, "r");
       const headerBuffer = Buffer.alloc(HEADER_LENGTH);
       try {
@@ -20960,20 +20961,36 @@ var require_verify = __commonJS({
       );
       streamPromise.catch(() => {
       });
-      const hash = crypto2.createHash("sha256");
-      let previous = null;
-      let recordCount = 0;
       try {
-        for await (const record of decodeRecords(plaintext)) {
-          if (previous !== null) hash.update(encodeRecord(previous));
-          previous = Buffer.from(record);
-          recordCount += 1;
-        }
+        for await (const record of decodeRecords(plaintext)) yield record;
         await streamPromise;
       } catch (error) {
         await streamPromise.catch(() => {
         });
         throw error;
+      }
+    }
+    module2.exports = { readArtifactRecords };
+  }
+});
+
+// server/artifact/verify.js
+var require_verify = __commonJS({
+  "server/artifact/verify.js"(exports2, module2) {
+    "use strict";
+    var crypto2 = require("node:crypto");
+    var fs = require("node:fs");
+    var { pipeline } = require("node:stream/promises");
+    var { encodeRecord } = require_framing();
+    var { readArtifactRecords } = require_read();
+    async function verifyArtifact(filePath, key) {
+      const hash = crypto2.createHash("sha256");
+      let previous = null;
+      let recordCount = 0;
+      for await (const record of readArtifactRecords(filePath, key)) {
+        if (previous !== null) hash.update(encodeRecord(previous));
+        previous = Buffer.from(record);
+        recordCount += 1;
       }
       if (!previous) throw new Error("artifact contains no records");
       let manifest;
