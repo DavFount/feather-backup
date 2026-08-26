@@ -1,0 +1,22 @@
+{
+  "name": "feather-backup",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Standalone encrypted MySQL/MariaDB backups for FiveM and RedM",
+  "type": "commonjs",
+  "scripts": {
+    "build": "esbuild server/index.js --bundle --platform=node --target=node22 --outfile=dist/server.js",
+    "test": "node --test",
+    "check": "node --check server/index.js && node --test"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "dependencies": {
+    "mysql2": "^3.14.3"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.9"
+  }
+}
+

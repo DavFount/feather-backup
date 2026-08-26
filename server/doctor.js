@@ -1,0 +1,67 @@
+'use strict';
+
+const fs = require('node:fs/promises');
+const { safeConnectionSummary } = require('./connection-string');
+const { prepareStaging } = require('./targets/staging');
+
+async function runDoctor({ config, stagingDirectory, mysql }) {
+  const checks = [];
+  checks.push(check(Number(process.versions.node.split('.')[0]) >= 22, 'Node runtime', process.version, 'Node 22 is required'));
+  checks.push({ status: 'OK', name: 'Database configuration', detail: JSON.stringify(safeConnectionSummary(config.connection)) });
+  checks.push(check(config.encryptionKey?.length === 32, 'Encryption key', 'configured', 'missing or invalid'));
+
+  try {
+    await prepareStaging(stagingDirectory);
+    const stats = await fs.statfs(stagingDirectory);
+    checks.push({ status: 'OK', name: 'Staging', detail: `${stagingDirectory} (${Number(stats.bavail) * Number(stats.bsize)} bytes free)` });
+  } catch (error) {
+    checks.push({ status: 'FAIL', name: 'Staging', detail: sanitizeError(error) });
+  }
+
+  let connection;
+  try {
+    connection = mysql.createConnection(mysqlOptions(config.connection.config));
+    const promiseConnection = connection.promise();
+    const [[version]] = await promiseConnection.query('SELECT VERSION() AS version');
+    const [[counts]] = await promiseConnection.query(
+      `SELECT COUNT(*) AS tableCount,
+              SUM(CASE WHEN ENGINE NOT IN ('InnoDB', 'NDBCLUSTER') THEN 1 ELSE 0 END) AS nontransactionalCount
+         FROM information_schema.TABLES
+        WHERE TABLE_SCHEMA = ? AND TABLE_TYPE = 'BASE TABLE'`,
+      [config.connection.config.database],
+    );
+    const nontransactional = Number(counts.nontransactionalCount || 0);
+    checks.push({ status: 'OK', name: 'Database', detail: `${version.version}; ${counts.tableCount} base tables` });
+    checks.push({
+      status: nontransactional ? (config.requireTransactional ? 'FAIL' : 'WARN') : 'OK',
+      name: 'Storage engines',
+      detail: nontransactional ? `${nontransactional} nontransactional table(s)` : 'all base tables transactional',
+    });
+  } catch (error) {
+    checks.push({ status: 'FAIL', name: 'Database', detail: sanitizeError(error) });
+  } finally {
+    connection?.destroy();
+  }
+  return checks;
+}
+
+function mysqlOptions(config) {
+  return {
+    ...config,
+    dateStrings: ['DATE', 'DATETIME', 'TIMESTAMP', 'TIME'],
+    supportBigNumbers: true,
+    bigNumberStrings: true,
+    multipleStatements: false,
+  };
+}
+
+function check(condition, name, success, failure) {
+  return { status: condition ? 'OK' : 'FAIL', name, detail: condition ? success : failure };
+}
+
+function sanitizeError(error) {
+  const code = error?.code ? `${error.code}: ` : '';
+  return `${code}${String(error?.message || error).replace(/mysql:\/\/[^\s]+/gi, 'mysql://***')}`;
+}
+
+module.exports = { runDoctor, mysqlOptions, sanitizeError };
