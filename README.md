@@ -89,25 +89,182 @@ $env:FEATHER_BACKUP_TEST_TARGET = "mysql://user:password@127.0.0.1:3306/feather_
 npm run test:memory
 ```
 
-## Minimal configuration
+## First-run encryption key generation
+
+Generate the encryption key before enabling scheduled or manual backups. The `backup keygen` command is registered by the resource, so use this one-time bootstrap sequence:
+
+1. In `server.cfg`, temporarily leave the key empty and make sure the resource is started:
+
+   ```cfg
+   # Use the server's existing valid mysql_connection_string if already set.
+   set mysql_connection_string "mysql://user:password@127.0.0.1:3306/database"
+   set backup_encryption_key ""
+   ensure feather-backup
+   ```
+
+2. Start or restart FXServer, then run this command directly in the FXServer server console (not in a player’s F8 console):
+
+   ```text
+   backup keygen
+   ```
+
+3. Copy the generated 64-character hexadecimal key into `server.cfg`:
+
+   ```cfg
+   set backup_encryption_key "paste-the-generated-64-character-hex-key-here"
+   ```
+
+4. Save the same key in a secure location outside the game server, restrict access to `server.cfg`, and restart `feather-backup` or FXServer so the configured key is loaded.
+
+Do not leave the example placeholder in `server.cfg`: it is not valid hexadecimal and the resource will reject the configuration. An empty key allows the resource to start only for key generation and diagnostics; backup jobs fail until a valid key is configured. Never post the generated key in Discord, commit it to source control, or lose it—existing artifacts cannot be decrypted without it.
+
+Alternatively, generate a key without starting FXServer by using Node.js 22 in PowerShell:
+
+```powershell
+node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"
+```
+
+## Complete `server.cfg` configuration
+
+All resource settings live in the FXServer `server.cfg`. Add the following block before `ensure feather-backup`, replace the example values you enable, and leave optional features disabled or commented out when you do not use them.
 
 ```cfg
+# ============================================================================
+# feather-backup: required database and encryption settings
+# ============================================================================
+
+# REQUIRED: feather-backup uses mysql_connection_string when the server already
+# defines it. Alternatively, omit this line and set backup_connection_string.
 set mysql_connection_string "mysql://user:password@127.0.0.1:3306/database"
-set backup_server_id "server-01"
+
+# OPTIONAL: dedicated connection for feather-backup. When set, this overrides
+# mysql_connection_string. Do not set both unless the override is intentional.
+# set backup_connection_string "mysql://user:password@127.0.0.1:3306/database"
+
+# REQUIRED: exactly 64 hexadecimal characters (32 bytes). Keep this key safe
+# outside the game server; losing it makes existing backups unrecoverable.
 set backup_encryption_key "replace-with-64-hex-characters"
 
+# OPTIONAL: unique label used in artifact names and R2 paths.
+# Default: server-01
+set backup_server_id "server-01"
+
+# ============================================================================
+# feather-backup: schedule and consistency (optional)
+# ============================================================================
+
+# OPTIONAL: minutes between scheduled backups. Default: 360 (6 hours)
+set backup_interval_minutes 360
+
+# OPTIONAL: create a backup when the resource starts. Default: false
+set backup_on_start false
+
+# OPTIONAL: fail rather than claim a consistent backup when a base table uses a
+# nontransactional storage engine. Default: true
+set backup_require_transactional true
+
+# OPTIONAL: maximum time allowed for a backup job and the age at which managed
+# .partial files become eligible for cleanup. Default: 60 minutes
+set backup_timeout_minutes 60
+
+# OPTIONAL ADVANCED: approximate SQL INSERT record target. Default: 524288
+set backup_insert_target_bytes 524288
+
+# ============================================================================
+# feather-backup: local staging and retention (optional)
+# ============================================================================
+
+# OPTIONAL: resource that owns the staging directory. Default: feather-backup
+# Using another resource also requires add_filesystem_permission; see below.
+set backup_staging_resource "feather-backup"
+
+# OPTIONAL: maximum retained local artifacts. Default: 7
+set backup_staging_max_files 7
+
+# OPTIONAL: maximum total staged artifact bytes. Default: 5368709120 (5 GiB)
+set backup_staging_max_bytes 5368709120
+
+# OPTIONAL: refuse a new backup when staging has less free space than this
+# reserve. Default: 1073741824 (1 GiB); set 0 to disable the reserve.
+set backup_staging_min_free_bytes 1073741824
+
+# ============================================================================
+# feather-backup: scratch restore verification (optional, recommended)
+# ============================================================================
+
+# OPTIONAL: dedicated EMPTY scratch database used only to prove restores work.
+# It must be different from the live database. Leave unset to disable restores.
+set backup_verify_connection_string "mysql://user:password@127.0.0.1:3306/feather_backup_verify"
+
+# OPTIONAL: restore every Nth successful local backup. Default: 7; 0 disables.
+set backup_restore_verify_every 7
+
+# ============================================================================
+# feather-backup: Cloudflare R2 durable storage (optional, recommended)
+# ============================================================================
+
+# OPTIONAL: enable R2 uploads. Default: false
+set backup_r2_enabled true
+
+# OPTIONAL: require R2 upload for the overall job to succeed. Default: true
+set backup_r2_required true
+
+# REQUIRED ONLY WHEN R2 IS ENABLED: R2 API token credentials and bucket.
+set backup_r2_account_id "your-32-character-account-id"
+set backup_r2_bucket "your-bucket-name"
+set backup_r2_access_key_id "your-access-key-id"
+set backup_r2_secret_access_key "your-secret-access-key"
+
+# OPTIONAL ADVANCED: switch to multipart at this size. Default: 67108864 (64 MiB)
+set backup_r2_multipart_threshold_bytes 67108864
+
+# OPTIONAL ADVANCED: multipart part size. Default: 16777216 (16 MiB)
+set backup_r2_part_size_bytes 16777216
+
+# OPTIONAL ADVANCED: simultaneous multipart uploads. Default: 2
+set backup_r2_concurrency 2
+
+# OPTIONAL: fully download and verify every Nth remote backup. Default: 7;
+# 0 disables scheduled full remote verification.
+set backup_remote_full_verify_every 7
+
+# ============================================================================
+# feather-backup: Discord notifications (optional)
+# ============================================================================
+
+# OPTIONAL: Discord webhook URL. Leave empty to disable Discord notifications.
+set backup_discord_webhook ""
+
+# OPTIONAL: role mention used on failures, formatted as <@&ROLE_ID>.
+# Leave empty when no failure mention is wanted.
+set backup_discord_failure_mention ""
+
+# ============================================================================
+# feather-backup: dead-man monitoring (optional, recommended)
+# ============================================================================
+
+# OPTIONAL: base ping URL from a Healthchecks-compatible monitor. Leave empty
+# to disable. feather-backup sends start, success, and failure signals.
+set backup_healthcheck_url ""
+
+# ============================================================================
+# feather-backup: optional ACE permissions for in-game administrators
+# ============================================================================
+
+# Console access does not need these. Grant only the commands players require.
+add_ace group.admin feather-backup.run allow
+add_ace group.admin feather-backup.status allow
+add_ace group.admin feather-backup.list allow
+
+# ============================================================================
+# feather-backup: resource startup (required)
+# ============================================================================
+
+# Keep this after all feather-backup settings above.
 ensure feather-backup
 ```
 
 Always use `set`, never `sets`, for secrets. `sets` replicates values to clients. On supported FXServer versions, also restrict sensitive convars so unrelated server resources cannot read them.
-
-Generate a key from the server console:
-
-```text
-backup keygen
-```
-
-Store that key somewhere outside the game server. Losing it makes existing backup artifacts unrecoverable.
 
 ## Staging
 
@@ -124,23 +281,7 @@ The `feather-backup-data` directory must itself be a valid resource that FXServe
 
 ## Durable storage and monitoring
 
-R2 is optional during development but should be required in production:
-
-```cfg
-set backup_r2_enabled true
-set backup_r2_required true
-set backup_r2_account_id "your-32-character-account-id"
-set backup_r2_bucket "your-bucket"
-set backup_r2_access_key_id "your-access-key-id"
-set backup_r2_secret_access_key "your-secret-access-key"
-set backup_remote_full_verify_every 7
-
-set backup_discord_webhook ""
-set backup_discord_failure_mention "" # optional: <@&role-id>
-set backup_healthcheck_url ""
-```
-
-`backup_healthcheck_url` is the dead-man setting. Give it the ping URL from a Healthchecks-compatible monitor; the resource sends start, success, and failure signals. Leave it empty to disable dead-man monitoring.
+R2 is optional during development but should be required in production. `backup_healthcheck_url` is the optional dead-man setting. Create a check with [Healthchecks.io](https://healthchecks.io/), copy its base ping URL (for example, `https://hc-ping.com/<uuid>`), and use that as the value. The resource adds the appropriate start and failure paths automatically. Healthchecks.io documents this dead-man/heartbeat setup in its [cron monitoring guide](https://healthchecks.io/docs/monitoring_cron_jobs/) and supports the start, success, and failure signals used by this resource through its [Pinging API](https://healthchecks.io/docs/http_api/).
 
 Artifacts below 64 MiB use a single R2 PUT by default. Larger artifacts use multipart upload with bounded concurrency. A failed upload remains in staging and is recorded for retry on resource start and every 15 minutes while the resource is idle.
 
@@ -152,12 +293,7 @@ backup verify remote
 
 ## Restore verification
 
-Point restore verification at a dedicated, empty scratch database. Never reuse a schema containing data:
-
-```cfg
-set backup_verify_connection_string "mysql://feather:password@127.0.0.1:3306/feather_backup_verify"
-set backup_restore_verify_every 7
-```
+Point restore verification at a dedicated, empty scratch database using the settings in the complete `server.cfg` example. Never reuse a schema containing data.
 
 Every seventh locally valid backup is restored into the scratch database and compared with the manifest’s schema fingerprint, table counts, row counts, and content digests. The scratch schema is cleaned afterward. The verifier refuses a connection that identifies as the live database and refuses a nonempty scratch database without deleting anything.
 
@@ -169,14 +305,7 @@ backup verify
 
 ## Local retention
 
-Local staging retention runs at resource startup, after successful backups, and after pending R2 uploads complete:
-
-```cfg
-set backup_staging_max_files 7
-set backup_staging_max_bytes 5368709120
-set backup_staging_min_free_bytes 1073741824
-set backup_timeout_minutes 60
-```
+Local staging retention uses the optional limits in the complete `server.cfg` example. It runs at resource startup, after successful backups, and after pending R2 uploads complete.
 
 The newest valid artifact and every artifact awaiting R2 upload are always protected, even when that means the configured limit cannot be met. Files with invalid or unknown artifact headers are reported and left untouched. Managed `.partial` files older than `backup_timeout_minutes` are removed.
 
