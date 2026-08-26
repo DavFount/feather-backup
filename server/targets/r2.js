@@ -9,9 +9,11 @@ const { Upload } = require('@aws-sdk/lib-storage');
 const { withRetry } = require('./retry');
 
 class R2Target {
-  constructor(config) {
+  constructor(config, dependencies = {}) {
     this.config = config;
-    this.client = new S3Client({
+    this.retryOptions = dependencies.retryOptions;
+    this.uploadFactory = dependencies.uploadFactory || ((options) => new Upload(options));
+    this.client = dependencies.client || new S3Client({
       region: 'auto',
       endpoint: `https://${config.accountId}.r2.cloudflarestorage.com`,
       credentials: { accessKeyId: config.accessKeyId, secretAccessKey: config.secretAccessKey },
@@ -46,7 +48,7 @@ class R2Target {
       if (bytes < this.config.multipartThresholdBytes) {
         await this.client.send(new PutObjectCommand(params));
       } else {
-        const upload = new Upload({
+        const upload = this.uploadFactory({
           client: this.client,
           params,
           queueSize: this.config.concurrency,
@@ -55,12 +57,12 @@ class R2Target {
         });
         await upload.done();
       }
-    });
+    }, this.retryOptions);
     return this.head(objectKey, { expectedBytes: bytes, expectedSha256: artifactSha256 });
   }
 
   async head(objectKey, expected = {}) {
-    const result = await withRetry(() => this.client.send(new HeadObjectCommand({ Bucket: this.config.bucket, Key: objectKey })));
+    const result = await withRetry(() => this.client.send(new HeadObjectCommand({ Bucket: this.config.bucket, Key: objectKey })), this.retryOptions);
     const size = Number(result.ContentLength);
     const artifactSha256 = result.Metadata?.['artifact-sha256'];
     if (expected.expectedBytes != null && size !== expected.expectedBytes) throw remoteMismatch('remote object size does not match local artifact');
@@ -83,7 +85,7 @@ class R2Target {
         await pipeline(result.Body, fs.createWriteStream(destination, { flags: 'wx', mode: 0o600 }));
         const stat = await fsp.stat(destination);
         if (stat.size !== bytes) throw remoteMismatch('downloaded byte count does not match R2 metadata');
-      });
+      }, this.retryOptions);
       return { destination, objectKey, bytes: expectedBytes, artifactSha256: expectedSha256 };
     } catch (error) {
       await fsp.unlink(destination).catch(() => {});
@@ -104,7 +106,7 @@ class R2Target {
   }
 
   destroy() {
-    this.client.destroy();
+    this.client.destroy?.();
   }
 }
 

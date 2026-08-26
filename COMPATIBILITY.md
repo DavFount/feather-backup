@@ -16,14 +16,14 @@ This file records completed tests; it is not a blanket compatibility claim. A ve
 
 The schema matrix covers signed and unsigned 64-bit bounds, maximum-precision decimals, every binary byte value, JSON, escaped utf8mb4 text, zero and fractional temporal values, BIT/ENUM/SET, geometry, virtual and stored generated columns, mixed collations, reserved and escaped identifiers, a foreign-key cycle, an empty table, and a 5,000-row streamed table.
 
-The failure matrix covers wrong keys, truncated artifacts, modified ciphertext, nonempty restore refusal with data-preservation proof, and restore-lock contention.
+The failure matrix covers wrong keys, truncated artifacts, modified ciphertext, nonempty restore refusal with data-preservation proof, restore-lock contention, R2 authentication/throttling/timeout/server failures, remote metadata and download mismatches, healthcheck cleanup, multipart cleanup configuration, and persistent upload-queue recovery.
 
 The runtime-fault matrix alters the source schema immediately after a consistent snapshot begins and kills the database connection during a separate active backup. Both jobs must fail, and neither incomplete artifact may pass authentication and verification.
 
 ## Outstanding coverage
 
 - Linux FXServer Node.js 22
-- R2 authentication, throttling, timeout, and multipart failure injection
+- Real R2 multipart transfer and interruption testing
 - Interrupted resource and disk-capacity failures
 - Larger datasets with measured peak memory rather than a single heap-growth sample
 

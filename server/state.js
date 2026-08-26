@@ -25,9 +25,9 @@ async function loadState(directory) {
   try {
     const parsed = JSON.parse(await fs.readFile(file, 'utf8'));
     if (parsed.version !== 1) throw new Error('unsupported state version');
-    return { ...EMPTY_STATE, ...parsed };
+    return { ...EMPTY_STATE, ...parsed, pendingUploads: [...(parsed.pendingUploads || [])] };
   } catch (error) {
-    if (error.code === 'ENOENT') return { ...EMPTY_STATE };
+    if (error.code === 'ENOENT') return { ...EMPTY_STATE, pendingUploads: [] };
     throw new Error(`backup state is invalid: ${error.message}`);
   }
 }

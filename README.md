@@ -54,6 +54,13 @@ npm run test:runtime-faults
 
 This test clears the named matrix database. It proves that a schema change after snapshot creation invalidates the job, a killed database connection terminates the row stream promptly, and neither failure leaves an artifact that can pass authentication and verification.
 
+Test required/optional R2 failure semantics and persisted retry recovery without contacting R2:
+
+```powershell
+$env:FEATHER_BACKUP_TEST_SOURCE = "mysql://user:password@127.0.0.1:3306/feather_backup_matrix_source"
+npm run test:r2-queue
+```
+
 ## Minimal configuration
 
 ```cfg

@@ -13,7 +13,8 @@
     "check": "node --check server/index.js && node --test",
     "test:failures": "node scripts/failure-matrix.js",
     "test:schema": "node scripts/schema-matrix.js",
-    "test:runtime-faults": "node scripts/runtime-fault-matrix.js"
+    "test:runtime-faults": "node scripts/runtime-fault-matrix.js",
+    "test:r2-queue": "node scripts/r2-queue-matrix.js"
   },
   "engines": {
     "node": ">=22.0.0"

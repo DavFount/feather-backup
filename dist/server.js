@@ -21371,9 +21371,9 @@ ${msg}:
         try {
           const parsed = JSON.parse(await fs.readFile(file, "utf8"));
           if (parsed.version !== 1) throw new Error("unsupported state version");
-          return { ...EMPTY_STATE, ...parsed };
+          return { ...EMPTY_STATE, ...parsed, pendingUploads: [...parsed.pendingUploads || []] };
         } catch (error2) {
-          if (error2.code === "ENOENT") return { ...EMPTY_STATE };
+          if (error2.code === "ENOENT") return { ...EMPTY_STATE, pendingUploads: [] };
           throw new Error(`backup state is invalid: ${error2.message}`);
         }
       }
@@ -57660,9 +57660,11 @@ to input.params.ContentLength in bytes.
       var { Upload } = require_dist_cjs17();
       var { withRetry } = require_retry();
       var R2Target = class {
-        constructor(config) {
+        constructor(config, dependencies = {}) {
           this.config = config;
-          this.client = new S3Client({
+          this.retryOptions = dependencies.retryOptions;
+          this.uploadFactory = dependencies.uploadFactory || ((options) => new Upload(options));
+          this.client = dependencies.client || new S3Client({
             region: "auto",
             endpoint: `https://${config.accountId}.r2.cloudflarestorage.com`,
             credentials: { accessKeyId: config.accessKeyId, secretAccessKey: config.secretAccessKey },
@@ -57695,7 +57697,7 @@ to input.params.ContentLength in bytes.
             if (bytes < this.config.multipartThresholdBytes) {
               await this.client.send(new PutObjectCommand(params));
             } else {
-              const upload = new Upload({
+              const upload = this.uploadFactory({
                 client: this.client,
                 params,
                 queueSize: this.config.concurrency,
@@ -57704,11 +57706,11 @@ to input.params.ContentLength in bytes.
               });
               await upload.done();
             }
-          });
+          }, this.retryOptions);
           return this.head(objectKey, { expectedBytes: bytes, expectedSha256: artifactSha256 });
         }
         async head(objectKey, expected = {}) {
-          const result = await withRetry(() => this.client.send(new HeadObjectCommand({ Bucket: this.config.bucket, Key: objectKey })));
+          const result = await withRetry(() => this.client.send(new HeadObjectCommand({ Bucket: this.config.bucket, Key: objectKey })), this.retryOptions);
           const size = Number(result.ContentLength);
           const artifactSha256 = result.Metadata?.["artifact-sha256"];
           if (expected.expectedBytes != null && size !== expected.expectedBytes) throw remoteMismatch("remote object size does not match local artifact");
@@ -57730,7 +57732,7 @@ to input.params.ContentLength in bytes.
               await pipeline(result.Body, fs.createWriteStream(destination, { flags: "wx", mode: 384 }));
               const stat = await fsp.stat(destination);
               if (stat.size !== bytes) throw remoteMismatch("downloaded byte count does not match R2 metadata");
-            });
+            }, this.retryOptions);
             return { destination, objectKey, bytes: expectedBytes, artifactSha256: expectedSha256 };
           } catch (error2) {
             await fsp.unlink(destination).catch(() => {
@@ -57751,7 +57753,7 @@ to input.params.ContentLength in bytes.
           }
         }
         destroy() {
-          this.client.destroy();
+          this.client.destroy?.();
         }
       };
       function remoteMismatch(message) {
