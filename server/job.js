@@ -35,8 +35,12 @@ class BackupManager {
     await prepareStaging(this.stagingDirectory);
     this.state = await loadState(this.stagingDirectory);
     if (this.state.currentJob?.status === 'RUNNING') {
-      this.state.currentJob.status = 'ABANDONED';
-      this.state.currentJob.abandonedAt = new Date().toISOString();
+      this.state.lastAbandonedJob = {
+        ...this.state.currentJob,
+        status: 'ABANDONED',
+        abandonedAt: new Date().toISOString(),
+      };
+      this.state.currentJob = null;
       await saveState(this.stagingDirectory, this.state);
     }
     await this.enforceRetention();

@@ -13,6 +13,7 @@ const EMPTY_STATE = Object.freeze({
   lastRemoteVerification: null,
   lastRestoreVerifiedAt: null,
   lastRestoreVerification: null,
+  lastAbandonedJob: null,
   successfulLocalBackups: 0,
   successfulRemoteBackups: 0,
   lastArtifact: null,

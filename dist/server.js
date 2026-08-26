@@ -21360,6 +21360,7 @@ ${msg}:
         lastRemoteVerification: null,
         lastRestoreVerifiedAt: null,
         lastRestoreVerification: null,
+        lastAbandonedJob: null,
         successfulLocalBackups: 0,
         successfulRemoteBackups: 0,
         lastArtifact: null,
@@ -58047,8 +58048,12 @@ to input.params.ContentLength in bytes.
           await prepareStaging(this.stagingDirectory);
           this.state = await loadState(this.stagingDirectory);
           if (this.state.currentJob?.status === "RUNNING") {
-            this.state.currentJob.status = "ABANDONED";
-            this.state.currentJob.abandonedAt = (/* @__PURE__ */ new Date()).toISOString();
+            this.state.lastAbandonedJob = {
+              ...this.state.currentJob,
+              status: "ABANDONED",
+              abandonedAt: (/* @__PURE__ */ new Date()).toISOString()
+            };
+            this.state.currentJob = null;
             await saveState(this.stagingDirectory, this.state);
           }
           await this.enforceRetention();

@@ -22,11 +22,13 @@ The runtime-fault matrix alters the source schema immediately after a consistent
 
 A real Cloudflare R2 multipart probe uploaded an 8,391,795-byte authenticated artifact using a 5 MiB threshold, confirmed its remote metadata, downloaded and fully verified all 10 records, and deleted the test object successfully.
 
+Restart recovery tests persist a running job and pending upload, then construct a new manager instance. The old job is recorded as abandoned, `currentJob` is cleared, stale managed partials are removed, fresh and unrelated partials remain untouched, completed pending artifacts remain protected, and queued upload recovery succeeds.
+
 ## Outstanding coverage
 
 - Linux FXServer Node.js 22
 - Real R2 multipart interruption testing
-- Interrupted resource and disk-capacity failures
+- Disk-capacity failures
 - Larger datasets with measured peak memory rather than a single heap-growth sample
 
 No release should be described as generally restore-capable until the supported-version matrix and remaining failure injection are complete.
