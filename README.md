@@ -2,7 +2,7 @@
 
 Standalone encrypted MySQL/MariaDB backups for FiveM and RedM servers.
 
-> **Implementation status:** Release candidate. The planned v1 backup, R2, monitoring, restore-verification, recovery CLI, retention, and operations work is implemented and has passed the documented Windows FXServer and cross-database tests. Linux Node tests pass, but the resource has not yet been validated inside a Linux FXServer host. Do not describe version 0.1.0 as generally production-ready until that test and an independent recovery-doc walkthrough pass.
+> **Implementation status:** Version 0.1.0-rc.1 is a release candidate. The planned v1 backup, R2, monitoring, restore-verification, recovery CLI, retention, and operations work is implemented and has passed the documented Windows FXServer and cross-database tests. Linux Node tests pass, but the resource has not yet been validated inside a Linux FXServer host. Do not describe this version as generally production-ready until that test and an independent recovery-doc walkthrough pass.
 
 ## Current requirements
 
@@ -15,6 +15,8 @@ The resource is framework-independent. It uses its own database connection and d
 
 See [COMPATIBILITY.md](COMPATIBILITY.md) for the versions and failure cases that have actually been tested.
 
+For deployment and recovery, see [INSTALL.md](INSTALL.md) and [RECOVERY.md](RECOVERY.md). Maintainers should complete [RELEASE-CHECKLIST.md](RELEASE-CHECKLIST.md) before promoting a release candidate.
+
 ## Build
 
 The checked-in `dist/server.js` is the deployable resource bundle. To rebuild it:
@@ -24,6 +26,14 @@ npm install
 npm test
 npm run build
 ```
+
+## Automated releases
+
+Every push to `main` runs the GitHub Actions release workflow on Node.js 22. It installs from the lockfile, runs all tests, rebuilds and checks the committed bundle, stages the distribution, creates a ZIP and SHA-256 file, and uploads both as a workflow artifact.
+
+The version in `package.json`, `package-lock.json`, `fxmanifest.lua`, and the runtime must match. When the corresponding `v<VERSION>` GitHub Release does not exist, the workflow creates it and attaches the ZIP and checksum. Existing releases are left immutable, so bump the version before the next release. Hyphenated versions such as `0.1.0-rc.1` are automatically published as prereleases.
+
+Repository Actions must permit the workflow `GITHUB_TOKEN` to write repository contents so it can create the tag and release. No custom release token or project secret is required.
 
 Run the live guard/failure matrix against an empty scratch database:
 

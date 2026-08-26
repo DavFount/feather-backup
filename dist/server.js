@@ -58460,7 +58460,7 @@ to input.params.ContentLength in bytes.
       var { BackupManager } = require_job();
       var { resolveStagingDirectory } = require_staging();
       var { sanitizedState } = require_state();
-      var RESOURCE_VERSION = "0.1.0";
+      var RESOURCE_VERSION = "0.1.0-rc.1";
       async function start() {
         const resourceName = GetCurrentResourceName();
         let config;

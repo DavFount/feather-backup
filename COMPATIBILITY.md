@@ -37,4 +37,4 @@ The complete 45-test suite and production bundle build pass inside the official 
 - Linux FXServer Node.js 22
 - Independent recovery walkthrough by someone other than the implementer
 
-Version 0.1.0 should remain a release candidate until both items above pass. The portable Node layer, supported database matrix, Windows FXServer path, failure injection, real R2 multipart behavior, and measured-memory workload are complete as recorded above.
+Version 0.1.0-rc.1 should remain a release candidate until both items above pass. The portable Node layer, supported database matrix, Windows FXServer path, failure injection, real R2 multipart behavior, and measured-memory workload are complete as recorded above.

@@ -1,0 +1,108 @@
+name: Release
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: release-main
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run tests
+        run: npm test
+
+      - name: Build production bundle
+        run: npm run build
+
+      - name: Verify checked-in bundle
+        run: git diff --exit-code -- dist/server.js
+
+      - name: Check production bundle syntax
+        run: node --check dist/server.js
+
+      - name: Stage release files
+        run: npm run package
+
+      - name: Read and validate version
+        id: version
+        shell: bash
+        run: |
+          VERSION="$(node -p "require('./package.json').version")"
+          MANIFEST_VERSION="$(sed -nE "s/^version ['\"]([^'\"]+)['\"]$/\1/p" fxmanifest.lua)"
+          RUNTIME_VERSION="$(sed -nE "s/^const RESOURCE_VERSION = ['\"]([^'\"]+)['\"];$/\1/p" server/index.js)"
+          test -n "$VERSION"
+          test "$VERSION" = "$MANIFEST_VERSION"
+          test "$VERSION" = "$RUNTIME_VERSION"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "tag=v$VERSION" >> "$GITHUB_OUTPUT"
+          if [[ "$VERSION" == *-* ]]; then
+            echo "prerelease=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "prerelease=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Create ZIP and checksum
+        shell: bash
+        run: |
+          VERSION="${{ steps.version.outputs.version }}"
+          cd release
+          zip -9 -r "feather-backup-v${VERSION}.zip" feather-backup MANIFEST.txt
+          sha256sum "feather-backup-v${VERSION}.zip" > "feather-backup-v${VERSION}.zip.sha256"
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: feather-backup-${{ steps.version.outputs.version }}
+          path: |
+            release/feather-backup-v${{ steps.version.outputs.version }}.zip
+            release/feather-backup-v${{ steps.version.outputs.version }}.zip.sha256
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Create GitHub Release when version is new
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+          VERSION: ${{ steps.version.outputs.version }}
+          PRERELEASE: ${{ steps.version.outputs.prerelease }}
+        run: |
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release $TAG already exists; leaving it immutable."
+            exit 0
+          fi
+          ARGS=(
+            "$TAG"
+            "release/feather-backup-v${VERSION}.zip"
+            "release/feather-backup-v${VERSION}.zip.sha256"
+            --repo "$GITHUB_REPOSITORY"
+            --target "$GITHUB_SHA"
+            --title "feather-backup ${VERSION}"
+            --generate-notes
+            --notes "Release candidate: base tables only. Linux FXServer validation and an independent recovery walkthrough remain outstanding. Read INSTALL.md and RECOVERY.md before deployment."
+          )
+          if [[ "$PRERELEASE" == "true" ]]; then
+            ARGS+=(--prerelease)
+          fi
+          gh release create "${ARGS[@]}"

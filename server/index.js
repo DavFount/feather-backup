@@ -8,7 +8,7 @@ const { BackupManager } = require('./job');
 const { resolveStagingDirectory } = require('./targets/staging');
 const { sanitizedState } = require('./state');
 
-const RESOURCE_VERSION = '0.1.0';
+const RESOURCE_VERSION = '0.1.0-rc.1';
 
 async function start() {
   const resourceName = GetCurrentResourceName();
