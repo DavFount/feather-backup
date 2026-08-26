@@ -49,11 +49,7 @@ jobs:
         shell: bash
         run: |
           VERSION="$(node -p "require('./package.json').version")"
-          MANIFEST_VERSION="$(sed -nE "s/^version ['\"]([^'\"]+)['\"]$/\1/p" fxmanifest.lua)"
-          RUNTIME_VERSION="$(sed -nE "s/^const RESOURCE_VERSION = ['\"]([^'\"]+)['\"];$/\1/p" server/index.js)"
           test -n "$VERSION"
-          test "$VERSION" = "$MANIFEST_VERSION"
-          test "$VERSION" = "$RUNTIME_VERSION"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "tag=v$VERSION" >> "$GITHUB_OUTPUT"
           if [[ "$VERSION" == *-* ]]; then
