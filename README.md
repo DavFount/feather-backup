@@ -3,6 +3,7 @@
 Standalone encrypted MySQL/MariaDB backups for FiveM and RedM servers.
 
 > **Implementation status:** Version 0.1.0-rc.2 is a release candidate. The planned v1 backup, R2, monitoring, restore-verification, recovery CLI, retention, and operations work is implemented and has passed the documented Windows FXServer and cross-database tests. Linux Node tests pass, but the resource has not yet been validated inside a Linux FXServer host. Do not describe this version as generally production-ready until that test and an independent recovery-doc walkthrough pass.
+> 
 
 ## Current requirements
 
