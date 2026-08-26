@@ -20992,13 +20992,19 @@ ${msg}:
           batchBytes = Buffer.byteLength(prefix) + 1;
         };
         const stream = connection.query(`SELECT ${names.join(",")} FROM ${quoteIdentifier(table.tableName)}`).stream({ highWaterMark: 64 });
-        for await (const row of stream) {
-          const tuple = `(${columns.map((column) => encodeValue(row[column.Field], column)).join(",")})`;
-          const tupleBytes = Buffer.byteLength(tuple) + (batch.length ? 1 : 0);
-          if (batch.length && batchBytes + tupleBytes > insertTargetBytes) await flush2();
-          batch.push(tuple);
-          batchBytes += tupleBytes;
-          rows += 1;
+        const onConnectionError = (error2) => stream.destroy(error2);
+        connection.once?.("error", onConnectionError);
+        try {
+          for await (const row of stream) {
+            const tuple = `(${columns.map((column) => encodeValue(row[column.Field], column)).join(",")})`;
+            const tupleBytes = Buffer.byteLength(tuple) + (batch.length ? 1 : 0);
+            if (batch.length && batchBytes + tupleBytes > insertTargetBytes) await flush2();
+            batch.push(tuple);
+            batchBytes += tupleBytes;
+            rows += 1;
+          }
+        } finally {
+          connection.off?.("error", onConnectionError);
         }
         await flush2();
         return { rows, encodedBytes, contentSha256: contentHash.digest("hex") };
@@ -21031,7 +21037,12 @@ ${msg}:
           }
         };
       }
-      module.exports = { mysqlOptions };
+      function observeConnectionErrors(connection, onError = () => {
+      }) {
+        connection.on("error", onError);
+        return connection;
+      }
+      module.exports = { mysqlOptions, observeConnectionErrors };
     }
   });
 
@@ -21045,11 +21056,11 @@ ${msg}:
       var { captureSchema, fingerprintForManifest } = require_schema();
       var { dumpTable } = require_portable();
       var { quoteIdentifier } = require_encode_value();
-      var { mysqlOptions } = require_connection_options();
+      var { mysqlOptions, observeConnectionErrors } = require_connection_options();
       async function verifyRestore({ artifactPath, key, liveConfig, scratchConfig, insertTargetBytes = 512 * 1024 }) {
         assertDifferentDatabases(liveConfig, scratchConfig);
         const { manifest } = await verifyArtifact(artifactPath, key);
-        const scratch = mysql.createConnection(mysqlOptions(scratchConfig));
+        const scratch = observeConnectionErrors(mysql.createConnection(mysqlOptions(scratchConfig)));
         const promiseScratch = scratch.promise();
         const lockName = `feather-backup:${scratchConfig.database}`.slice(0, 64);
         let locked = false;
@@ -21165,8 +21176,8 @@ ${msg}:
         }
       }
       async function assertServerIdentityIsSafe(liveConfig, scratchConfig) {
-        const live = mysql.createConnection(mysqlOptions(liveConfig));
-        const scratch = mysql.createConnection(mysqlOptions(scratchConfig));
+        const live = observeConnectionErrors(mysql.createConnection(mysqlOptions(liveConfig)));
+        const scratch = observeConnectionErrors(mysql.createConnection(mysqlOptions(scratchConfig)));
         try {
           const [[liveIdentity]] = await live.promise().query("SELECT @@hostname AS hostname, @@port AS port, DATABASE() AS databaseName");
           const [[scratchIdentity]] = await scratch.promise().query("SELECT @@hostname AS hostname, @@port AS port, DATABASE() AS databaseName");
@@ -21208,7 +21219,7 @@ ${msg}:
       var { safeConnectionSummary } = require_connection_string();
       var { prepareStaging } = require_staging();
       var { assertDifferentDatabases, assertScratchEmpty } = require_restore();
-      var { mysqlOptions } = require_connection_options();
+      var { mysqlOptions, observeConnectionErrors } = require_connection_options();
       async function runDoctor({ config, stagingDirectory, mysql, r2Target }) {
         const checks = [];
         checks.push(check(Number(process.versions.node.split(".")[0]) >= 22, "Node runtime", process.version, "Node 22 is required"));
@@ -21223,7 +21234,7 @@ ${msg}:
         }
         let connection;
         try {
-          connection = mysql.createConnection(mysqlOptions(config.connection.config));
+          connection = observeConnectionErrors(mysql.createConnection(mysqlOptions(config.connection.config)));
           const promiseConnection = connection.promise();
           const [[version]] = await promiseConnection.query("SELECT VERSION() AS version");
           const [[counts]] = await promiseConnection.query(
@@ -21249,7 +21260,7 @@ ${msg}:
           let scratch;
           try {
             assertDifferentDatabases(config.connection.config, config.verifyConnection.config);
-            scratch = mysql.createConnection(mysqlOptions(config.verifyConnection.config));
+            scratch = observeConnectionErrors(mysql.createConnection(mysqlOptions(config.verifyConnection.config)));
             await assertScratchEmpty(scratch.promise(), config.verifyConnection.config.database);
             checks.push({ status: "OK", name: "Restore scratch database", detail: "reachable, distinct from live, and empty" });
           } catch (error2) {
@@ -58006,7 +58017,7 @@ to input.params.ContentLength in bytes.
       var { createEncryptedArtifact } = require_create();
       var { verifyArtifact, hashFile } = require_verify();
       var { sanitizeError } = require_doctor();
-      var { mysqlOptions } = require_connection_options();
+      var { mysqlOptions, observeConnectionErrors } = require_connection_options();
       var { artifactPaths, prepareStaging } = require_staging();
       var { loadState, saveState } = require_state();
       var { R2Target } = require_r2();
@@ -58240,7 +58251,10 @@ to input.params.ContentLength in bytes.
           await safeSideEffect(() => pingHealthcheck(this.config.healthcheckUrl, "start"), this.logger, "healthcheck start ping");
           let connection;
           try {
-            connection = mysql.createConnection(mysqlOptions(this.config.connection.config));
+            connection = observeConnectionErrors(
+              mysql.createConnection(mysqlOptions(this.config.connection.config)),
+              (error2) => this.logger.warn(`[feather-backup] database connection error: ${sanitizeError(error2)}`)
+            );
             const [[server]] = await connection.promise().query("SELECT VERSION() AS version");
             const family = /mariadb/i.test(server.version) ? "mariadb" : "mysql";
             const manifest = await createEncryptedArtifact(paths.partial, this.config.encryptionKey, (writer) => createPortableDump({

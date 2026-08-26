@@ -45,6 +45,15 @@ npm run test:schema
 
 This matrix clears both named databases before creating fixtures. It covers numeric bounds, decimals, every binary byte, JSON, utf8mb4, temporal edge cases, BIT/ENUM/SET, geometry, generated columns, mixed collations, hostile identifiers, foreign-key cycles, empty tables, and a streamed large table. The target is cleaned after successful restore verification; the source fixtures remain available for inspection and are recreated on the next run.
 
+Run deterministic concurrent-DDL and forced-disconnection tests against a disposable matrix database:
+
+```powershell
+$env:FEATHER_BACKUP_TEST_SOURCE = "mysql://user:password@127.0.0.1:3306/feather_backup_matrix_source"
+npm run test:runtime-faults
+```
+
+This test clears the named matrix database. It proves that a schema change after snapshot creation invalidates the job, a killed database connection terminates the row stream promptly, and neither failure leaves an artifact that can pass authentication and verification.
+
 ## Minimal configuration
 
 ```cfg

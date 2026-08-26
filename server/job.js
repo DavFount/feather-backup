@@ -8,7 +8,7 @@ const { createPortableDump } = require('./dump/portable');
 const { createEncryptedArtifact } = require('./artifact/create');
 const { verifyArtifact, hashFile } = require('./artifact/verify');
 const { sanitizeError } = require('./doctor');
-const { mysqlOptions } = require('./connection-options');
+const { mysqlOptions, observeConnectionErrors } = require('./connection-options');
 const { artifactPaths, prepareStaging } = require('./targets/staging');
 const { loadState, saveState } = require('./state');
 const { R2Target } = require('./targets/r2');
@@ -219,7 +219,10 @@ class BackupManager {
 
     let connection;
     try {
-      connection = mysql.createConnection(mysqlOptions(this.config.connection.config));
+      connection = observeConnectionErrors(
+        mysql.createConnection(mysqlOptions(this.config.connection.config)),
+        (error) => this.logger.warn(`[feather-backup] database connection error: ${sanitizeError(error)}`),
+      );
       const [[server]] = await connection.promise().query('SELECT VERSION() AS version');
       const family = /mariadb/i.test(server.version) ? 'mariadb' : 'mysql';
       const manifest = await createEncryptedArtifact(paths.partial, this.config.encryptionKey, (writer) => createPortableDump({

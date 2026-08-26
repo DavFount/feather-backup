@@ -15,5 +15,10 @@ function mysqlOptions(config) {
   };
 }
 
-module.exports = { mysqlOptions };
+function observeConnectionErrors(connection, onError = () => {}) {
+  connection.on('error', onError);
+  return connection;
+}
+
+module.exports = { mysqlOptions, observeConnectionErrors };
 

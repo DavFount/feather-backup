@@ -102,13 +102,19 @@ async function dumpTable({ connection, table, writer, insertTargetBytes }) {
   };
 
   const stream = connection.query(`SELECT ${names.join(',')} FROM ${quoteIdentifier(table.tableName)}`).stream({ highWaterMark: 64 });
-  for await (const row of stream) {
-    const tuple = `(${columns.map((column) => encodeValue(row[column.Field], column)).join(',')})`;
-    const tupleBytes = Buffer.byteLength(tuple) + (batch.length ? 1 : 0);
-    if (batch.length && batchBytes + tupleBytes > insertTargetBytes) await flush();
-    batch.push(tuple);
-    batchBytes += tupleBytes;
-    rows += 1;
+  const onConnectionError = (error) => stream.destroy(error);
+  connection.once?.('error', onConnectionError);
+  try {
+    for await (const row of stream) {
+      const tuple = `(${columns.map((column) => encodeValue(row[column.Field], column)).join(',')})`;
+      const tupleBytes = Buffer.byteLength(tuple) + (batch.length ? 1 : 0);
+      if (batch.length && batchBytes + tupleBytes > insertTargetBytes) await flush();
+      batch.push(tuple);
+      batchBytes += tupleBytes;
+      rows += 1;
+    }
+  } finally {
+    connection.off?.('error', onConnectionError);
   }
   await flush();
   return { rows, encodedBytes, contentSha256: contentHash.digest('hex') };

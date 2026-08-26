@@ -18,11 +18,13 @@ The schema matrix covers signed and unsigned 64-bit bounds, maximum-precision de
 
 The failure matrix covers wrong keys, truncated artifacts, modified ciphertext, nonempty restore refusal with data-preservation proof, and restore-lock contention.
 
+The runtime-fault matrix alters the source schema immediately after a consistent snapshot begins and kills the database connection during a separate active backup. Both jobs must fail, and neither incomplete artifact may pass authentication and verification.
+
 ## Outstanding coverage
 
 - Linux FXServer Node.js 22
 - R2 authentication, throttling, timeout, and multipart failure injection
-- Database disconnect, concurrent DDL, interrupted resource, and disk-capacity failures
+- Interrupted resource and disk-capacity failures
 - Larger datasets with measured peak memory rather than a single heap-growth sample
 
 No release should be described as generally restore-capable until the supported-version matrix and remaining failure injection are complete.

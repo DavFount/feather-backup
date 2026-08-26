@@ -4,7 +4,7 @@ const fs = require('node:fs/promises');
 const { safeConnectionSummary } = require('./connection-string');
 const { prepareStaging } = require('./targets/staging');
 const { assertDifferentDatabases, assertScratchEmpty } = require('./verify/restore');
-const { mysqlOptions } = require('./connection-options');
+const { mysqlOptions, observeConnectionErrors } = require('./connection-options');
 
 async function runDoctor({ config, stagingDirectory, mysql, r2Target }) {
   const checks = [];
@@ -22,7 +22,7 @@ async function runDoctor({ config, stagingDirectory, mysql, r2Target }) {
 
   let connection;
   try {
-    connection = mysql.createConnection(mysqlOptions(config.connection.config));
+    connection = observeConnectionErrors(mysql.createConnection(mysqlOptions(config.connection.config)));
     const promiseConnection = connection.promise();
     const [[version]] = await promiseConnection.query('SELECT VERSION() AS version');
     const [[counts]] = await promiseConnection.query(
@@ -49,7 +49,7 @@ async function runDoctor({ config, stagingDirectory, mysql, r2Target }) {
     let scratch;
     try {
       assertDifferentDatabases(config.connection.config, config.verifyConnection.config);
-      scratch = mysql.createConnection(mysqlOptions(config.verifyConnection.config));
+      scratch = observeConnectionErrors(mysql.createConnection(mysqlOptions(config.verifyConnection.config)));
       await assertScratchEmpty(scratch.promise(), config.verifyConnection.config.database);
       checks.push({ status: 'OK', name: 'Restore scratch database', detail: 'reachable, distinct from live, and empty' });
     } catch (error) {

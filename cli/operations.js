@@ -8,7 +8,7 @@ const { verifyArtifact, hashFile } = require('../server/artifact/verify');
 const { captureSchema, fingerprintForManifest } = require('../server/dump/schema');
 const { dumpTable } = require('../server/dump/portable');
 const { assertScratchEmpty, restoreStatements } = require('../server/verify/restore');
-const { mysqlOptions } = require('../server/connection-options');
+const { mysqlOptions, observeConnectionErrors } = require('../server/connection-options');
 
 async function inspectArtifact(artifactPath, key) {
   const stat = await fs.stat(artifactPath);
@@ -56,7 +56,7 @@ async function decryptArtifact(artifactPath, key, outputPath) {
 
 async function restoreArtifact(artifactPath, key, targetConfig, insertTargetBytes = 512 * 1024) {
   const { manifest } = await verifyArtifact(artifactPath, key);
-  const connection = mysql.createConnection(mysqlOptions(targetConfig));
+  const connection = observeConnectionErrors(mysql.createConnection(mysqlOptions(targetConfig)));
   const promiseConnection = connection.promise();
   const lockName = `feather-backup:restore:${targetConfig.database}`.slice(0, 64);
   let locked = false;

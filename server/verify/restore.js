@@ -6,12 +6,12 @@ const { readArtifactRecords } = require('../artifact/read');
 const { captureSchema, fingerprintForManifest } = require('../dump/schema');
 const { dumpTable } = require('../dump/portable');
 const { quoteIdentifier } = require('../dump/encode-value');
-const { mysqlOptions } = require('../connection-options');
+const { mysqlOptions, observeConnectionErrors } = require('../connection-options');
 
 async function verifyRestore({ artifactPath, key, liveConfig, scratchConfig, insertTargetBytes = 512 * 1024 }) {
   assertDifferentDatabases(liveConfig, scratchConfig);
   const { manifest } = await verifyArtifact(artifactPath, key);
-  const scratch = mysql.createConnection(mysqlOptions(scratchConfig));
+  const scratch = observeConnectionErrors(mysql.createConnection(mysqlOptions(scratchConfig)));
   const promiseScratch = scratch.promise();
   const lockName = `feather-backup:${scratchConfig.database}`.slice(0, 64);
   let locked = false;
@@ -125,8 +125,8 @@ function assertDifferentDatabases(live, scratch) {
 }
 
 async function assertServerIdentityIsSafe(liveConfig, scratchConfig) {
-  const live = mysql.createConnection(mysqlOptions(liveConfig));
-  const scratch = mysql.createConnection(mysqlOptions(scratchConfig));
+  const live = observeConnectionErrors(mysql.createConnection(mysqlOptions(liveConfig)));
+  const scratch = observeConnectionErrors(mysql.createConnection(mysqlOptions(scratchConfig)));
   try {
     const [[liveIdentity]] = await live.promise().query('SELECT @@hostname AS hostname, @@port AS port, DATABASE() AS databaseName');
     const [[scratchIdentity]] = await scratch.promise().query('SELECT @@hostname AS hostname, @@port AS port, DATABASE() AS databaseName');
