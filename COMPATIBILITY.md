@@ -5,6 +5,7 @@ This file records completed tests; it is not a blanket compatibility claim. A ve
 | Database | Environment | Node/runtime | Schema matrix | Failure matrix | Notes |
 |---|---|---|---|---|---|
 | MariaDB 10.4.34 | Official `mariadb:10.4` container, Ubuntu 20.04, x86-64 | Node.js 22.13.1 CLI on Windows | Pass: 8 tables, 5,007 rows | Pass | Includes geometry, JSON, generated columns, FK cycle, temporal extremes, and streamed table. |
+| MariaDB 10.6.28 | Official `mariadb:10.6` container, Ubuntu 22.04, x86-64 | Node.js 22.13.1 CLI on Windows | Pass: 8 tables, 5,007 rows | Pass | Companion restore and resource Tier-2 restore both passed with schema fingerprint version 2. |
 | MariaDB 12.3.2 | Official `mariadb:lts` container, x86-64 | Node.js 22.13.1 CLI on Windows | Pass: 8 tables, 5,007 rows | Pass | Also passed a real Feather Framework dataset: 22 tables and 80 rows. |
 | MariaDB 12.3.2 | Official `mariadb:lts` container, x86-64 | Windows FXServer Node.js 22.22.0 | Partial | Partial | Resource startup, doctor, local backup, Tier-2 scratch restore, R2 upload/download verification, Discord, and retention passed. |
 | MySQL 8.0.46 | Official `mysql:8.0` container, x86-64 | Node.js 22.13.1 CLI on Windows | Pass: 8 tables, 5,007 rows | Pass | Companion restore and resource Tier-2 restore both passed with schema fingerprint version 2. |
@@ -18,7 +19,7 @@ The failure matrix covers wrong keys, truncated artifacts, modified ciphertext, 
 
 ## Outstanding coverage
 
-- MariaDB 10.6 and a supported 11.x release
+- A supported MariaDB 11.x release
 - Linux FXServer Node.js 22
 - R2 authentication, throttling, timeout, and multipart failure injection
 - Database disconnect, concurrent DDL, interrupted resource, and disk-capacity failures
