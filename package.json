@@ -10,7 +10,8 @@
   "scripts": {
     "build": "node scripts/build.js",
     "test": "node --test",
-    "check": "node --check server/index.js && node --test"
+    "check": "node --check server/index.js && node --test",
+    "test:failures": "node scripts/failure-matrix.js"
   },
   "engines": {
     "node": ">=22.0.0"

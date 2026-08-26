@@ -23,6 +23,16 @@ npm test
 npm run build
 ```
 
+Run the live guard/failure matrix against an empty scratch database:
+
+```powershell
+$env:FEATHER_BACKUP_TEST_SOURCE = "mysql://user:password@127.0.0.1:3306/live_database"
+$env:FEATHER_BACKUP_TEST_TARGET = "mysql://user:password@127.0.0.1:3306/empty_scratch_database"
+npm run test:failures
+```
+
+The matrix creates temporary artifacts and briefly creates a uniquely named marker table in the scratch database. It refuses identical source/target databases, preserves the marker during the nonempty-target test, removes it afterward, and requires the scratch database to be empty when finished.
+
 ## Minimal configuration
 
 ```cfg

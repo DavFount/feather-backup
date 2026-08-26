@@ -32,5 +32,5 @@ test('creates and verifies an authenticated artifact', async (t) => {
   assert.equal(verified.recordCount, 2);
   assert.deepEqual(verified.manifest, manifest);
   assert.match(await hashFile(file), /^[a-f0-9]{64}$/);
-  await assert.rejects(() => verifyArtifact(file, crypto.randomBytes(32)));
+  await assert.rejects(() => verifyArtifact(file, crypto.randomBytes(32)), { code: 'ARTIFACT_INVALID' });
 });

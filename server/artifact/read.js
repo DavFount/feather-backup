@@ -15,12 +15,13 @@ async function* readArtifactRecords(filePath, key) {
   const headerBuffer = Buffer.alloc(HEADER_LENGTH);
   try {
     const { bytesRead } = await handle.read(headerBuffer, 0, HEADER_LENGTH, 0);
-    if (bytesRead !== HEADER_LENGTH) throw new Error('artifact header is truncated');
+    if (bytesRead !== HEADER_LENGTH) throw artifactInvalid();
   } finally {
     await handle.close();
   }
 
-  const header = parseHeader(headerBuffer);
+  let header;
+  try { header = parseHeader(headerBuffer); } catch { throw artifactInvalid(); }
   const decipher = crypto.createDecipheriv('aes-256-gcm', key, header.iv);
   decipher.setAAD(header.aad);
   decipher.setAuthTag(header.tag);
@@ -38,8 +39,14 @@ async function* readArtifactRecords(filePath, key) {
     await streamPromise;
   } catch (error) {
     await streamPromise.catch(() => {});
-    throw error;
+    throw artifactInvalid();
   }
+}
+
+function artifactInvalid() {
+  const error = new Error('artifact authentication or content validation failed');
+  error.code = 'ARTIFACT_INVALID';
+  return error;
 }
 
 module.exports = { readArtifactRecords };
