@@ -15,7 +15,7 @@ async function runDoctor({ config, stagingDirectory, mysql, r2Target }) {
   try {
     await prepareStaging(stagingDirectory);
     const stats = await fs.statfs(stagingDirectory);
-    checks.push({ status: 'OK', name: 'Staging', detail: `${stagingDirectory} (${Number(stats.bavail) * Number(stats.bsize)} bytes free)` });
+    checks.push({ status: 'OK', name: 'Staging', detail: `${stagingDirectory} (${Number(stats.bavail) * Number(stats.bsize)} bytes free; limits ${config.stagingMaxFiles} files / ${config.stagingMaxBytes} bytes)` });
   } catch (error) {
     checks.push({ status: 'FAIL', name: 'Staging', detail: sanitizeError(error) });
   }

@@ -65,7 +65,14 @@ async function start() {
       manager.verifyLatest().then((result) => console.log(`[feather-backup] ${JSON.stringify(publicResult(result))}`));
       return;
     }
-    console.log('[feather-backup] commands: backup doctor | now [reason] | status | verify | keygen');
+    if (command === 'list') {
+      if (!allowed(source, 'feather-backup.list')) return deny(source);
+      manager.list()
+        .then((result) => console.log(`[feather-backup] ${JSON.stringify(result)}`))
+        .catch((error) => console.error(`[feather-backup] list failed: ${error.message}`));
+      return;
+    }
+    console.log('[feather-backup] commands: backup doctor | now [reason] | status | list | verify | keygen');
   }, false);
 
   global.exports('RunBackup', (reason, callback) => {
@@ -107,6 +114,7 @@ function publicResult(result) {
     tables: result.tables,
     rows: result.rows,
     restoreStatus: result.restoreStatus,
+    retentionDeleted: result.retentionDeleted,
     durationMs: result.durationMs,
     error: result.error,
   };

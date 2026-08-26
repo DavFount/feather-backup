@@ -20538,6 +20538,8 @@ ${msg}:
           encryptionKey: parseKey(get2("backup_encryption_key")),
           requireTransactional: parseBoolean2(get2("backup_require_transactional", "true"), "backup_require_transactional"),
           stagingResource: requireIdentifier(get2("backup_staging_resource", "feather-backup"), "backup_staging_resource"),
+          stagingMaxFiles: parseInteger(get2("backup_staging_max_files", "7"), "backup_staging_max_files", 1, 1e4),
+          stagingMaxBytes: parseInteger(get2("backup_staging_max_bytes", "5368709120"), "backup_staging_max_bytes", 1048576, Number.MAX_SAFE_INTEGER),
           intervalMinutes: parseInteger(get2("backup_interval_minutes", "360"), "backup_interval_minutes", 1, 10080),
           onStart: parseBoolean2(get2("backup_on_start", "false"), "backup_on_start"),
           timeoutMinutes: parseInteger(get2("backup_timeout_minutes", "60"), "backup_timeout_minutes", 1, 1440),
@@ -21183,7 +21185,7 @@ ${msg}:
         try {
           await prepareStaging(stagingDirectory);
           const stats = await fs.statfs(stagingDirectory);
-          checks.push({ status: "OK", name: "Staging", detail: `${stagingDirectory} (${Number(stats.bavail) * Number(stats.bsize)} bytes free)` });
+          checks.push({ status: "OK", name: "Staging", detail: `${stagingDirectory} (${Number(stats.bavail) * Number(stats.bsize)} bytes free; limits ${config.stagingMaxFiles} files / ${config.stagingMaxBytes} bytes)` });
         } catch (error2) {
           checks.push({ status: "FAIL", name: "Staging", detail: sanitizeError(error2) });
         }
@@ -57777,6 +57779,134 @@ to input.params.ContentLength in bytes.
     }
   });
 
+  // server/retention.js
+  var require_retention = __commonJS({
+    "server/retention.js"(exports, module) {
+      "use strict";
+      var fs = __require("node:fs/promises");
+      var path = __require("node:path");
+      var { HEADER_LENGTH, parseHeader } = require_format();
+      var { assertContained } = require_staging();
+      async function listArtifacts(directory, state2 = {}) {
+        const entries = await fs.readdir(directory, { withFileTypes: true });
+        const protectedPaths = protectedArtifactPaths(state2);
+        const artifacts = [];
+        const unknown = [];
+        for (const entry of entries) {
+          if (!entry.isFile() || !entry.name.endsWith(".fthrbackup")) continue;
+          const filePath = path.resolve(directory, entry.name);
+          assertContained(directory, filePath);
+          const stat = await fs.stat(filePath);
+          if (!await hasValidArtifactHeader(filePath)) {
+            unknown.push({ name: entry.name, path: filePath, bytes: stat.size, modifiedAt: stat.mtime.toISOString(), reason: "invalid artifact header" });
+            continue;
+          }
+          artifacts.push({
+            name: entry.name,
+            path: filePath,
+            bytes: stat.size,
+            modifiedAt: stat.mtime.toISOString(),
+            modifiedMs: stat.mtimeMs,
+            protected: protectedPaths.has(normalizePath(filePath)),
+            protection: protectionReason(filePath, state2)
+          });
+        }
+        artifacts.sort((left, right) => right.modifiedMs - left.modifiedMs || right.name.localeCompare(left.name));
+        if (artifacts[0]) {
+          artifacts[0].protected = true;
+          artifacts[0].protection ||= "newest artifact";
+        }
+        return { artifacts, unknown };
+      }
+      async function applyRetention({ directory, state: state2, maxFiles, maxBytes, partialMaxAgeMinutes, now = Date.now() }) {
+        const listing = await listArtifacts(directory, state2);
+        let totalFiles = listing.artifacts.length;
+        let totalBytes = listing.artifacts.reduce((sum, artifact) => sum + artifact.bytes, 0);
+        const deleted = [];
+        const errors = [];
+        const candidates = [...listing.artifacts].reverse();
+        for (const artifact of candidates) {
+          if (totalFiles <= maxFiles && totalBytes <= maxBytes) break;
+          if (artifact.protected) continue;
+          try {
+            assertContained(directory, artifact.path);
+            await fs.unlink(artifact.path);
+            totalFiles -= 1;
+            totalBytes -= artifact.bytes;
+            deleted.push({ name: artifact.name, bytes: artifact.bytes, reason: totalFiles >= maxFiles ? "file cap" : "byte cap" });
+          } catch (error2) {
+            errors.push({ name: artifact.name, message: error2.message });
+          }
+        }
+        const partialsDeleted = await removeStalePartials(directory, partialMaxAgeMinutes, now, errors);
+        return {
+          ...listing,
+          deleted,
+          partialsDeleted,
+          errors,
+          remainingFiles: totalFiles,
+          remainingBytes: totalBytes,
+          limitsSatisfied: totalFiles <= maxFiles && totalBytes <= maxBytes
+        };
+      }
+      async function removeStalePartials(directory, maxAgeMinutes, now, errors = []) {
+        const entries = await fs.readdir(directory, { withFileTypes: true });
+        const deleted = [];
+        const cutoff = now - maxAgeMinutes * 60 * 1e3;
+        for (const entry of entries) {
+          if (!entry.isFile() || !isManagedPartial(entry.name)) continue;
+          const filePath = path.resolve(directory, entry.name);
+          assertContained(directory, filePath);
+          try {
+            const stat = await fs.stat(filePath);
+            if (stat.mtimeMs >= cutoff) continue;
+            await fs.unlink(filePath);
+            deleted.push(entry.name);
+          } catch (error2) {
+            errors.push({ name: entry.name, message: error2.message });
+          }
+        }
+        return deleted;
+      }
+      function isManagedPartial(name) {
+        return name.endsWith(".fthrbackup.partial") || /^backup-state\.json\.\d+\.partial$/.test(name);
+      }
+      async function hasValidArtifactHeader(filePath) {
+        let handle;
+        try {
+          handle = await fs.open(filePath, "r");
+          const buffer = Buffer.alloc(HEADER_LENGTH);
+          const { bytesRead } = await handle.read(buffer, 0, HEADER_LENGTH, 0);
+          if (bytesRead !== HEADER_LENGTH) return false;
+          parseHeader(buffer);
+          return true;
+        } catch {
+          return false;
+        } finally {
+          await handle?.close().catch(() => {
+          });
+        }
+      }
+      function protectedArtifactPaths(state2) {
+        const paths = [];
+        if (state2.lastArtifact?.path) paths.push(state2.lastArtifact.path);
+        for (const upload of state2.pendingUploads || []) if (upload.filePath) paths.push(upload.filePath);
+        return new Set(paths.map(normalizePath));
+      }
+      function protectionReason(filePath, state2) {
+        const normalized = normalizePath(filePath);
+        if (state2.lastArtifact?.path && normalizePath(state2.lastArtifact.path) === normalized) return "latest recorded artifact";
+        if ((state2.pendingUploads || []).some((upload) => upload.filePath && normalizePath(upload.filePath) === normalized)) return "remote upload pending";
+        return null;
+      }
+      function normalizePath(filePath) {
+        const resolved = path.resolve(filePath);
+        return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+      }
+      module.exports = { listArtifacts, applyRetention, removeStalePartials, isManagedPartial, hasValidArtifactHeader };
+    }
+  });
+
   // server/job.js
   var require_job = __commonJS({
     "server/job.js"(exports, module) {
@@ -57795,6 +57925,7 @@ to input.params.ContentLength in bytes.
       var { notifyDiscord } = require_discord();
       var { pingHealthcheck } = require_healthchecks();
       var { verifyRestore } = require_restore();
+      var { applyRetention, listArtifacts } = require_retention();
       var BackupManager = class {
         constructor({ config, stagingDirectory, resourceVersion = "0.1.0", logger: logger2 = console, r2Target }) {
           this.config = config;
@@ -57815,6 +57946,7 @@ to input.params.ContentLength in bytes.
             this.state.currentJob.abandonedAt = (/* @__PURE__ */ new Date()).toISOString();
             await saveState(this.stagingDirectory, this.state);
           }
+          await this.enforceRetention();
         }
         async run(reason = "manual") {
           if (this.running || this.verifying) return { ok: false, code: "BUSY", jobId: this.state.currentJob?.id };
@@ -57842,6 +57974,34 @@ to input.params.ContentLength in bytes.
           } finally {
             this.verifying = null;
           }
+        }
+        async list() {
+          const { artifacts, unknown } = await listArtifacts(this.stagingDirectory, this.state);
+          return {
+            artifacts: artifacts.map(({ name, bytes, modifiedAt, protected: isProtected, protection }) => ({
+              name,
+              bytes,
+              modifiedAt,
+              protected: isProtected,
+              protection
+            })),
+            unknown: unknown.map(({ name, bytes, modifiedAt, reason }) => ({ name, bytes, modifiedAt, reason }))
+          };
+        }
+        async enforceRetention() {
+          const result = await applyRetention({
+            directory: this.stagingDirectory,
+            state: this.state,
+            maxFiles: this.config.stagingMaxFiles,
+            maxBytes: this.config.stagingMaxBytes,
+            partialMaxAgeMinutes: this.config.timeoutMinutes
+          });
+          for (const artifact of result.deleted) this.logger.log(`[feather-backup] retention removed ${artifact.name} (${artifact.bytes} bytes; ${artifact.reason})`);
+          for (const partial of result.partialsDeleted) this.logger.warn(`[feather-backup] removed stale partial file ${partial}`);
+          for (const unknown of result.unknown) this.logger.warn(`[feather-backup] retention left unknown file untouched: ${unknown.name} (${unknown.reason})`);
+          for (const error2 of result.errors) this.logger.warn(`[feather-backup] retention could not remove ${error2.name}: ${error2.message}`);
+          if (!result.limitsSatisfied) this.logger.warn(`[feather-backup] retention limits cannot be met because protected artifacts occupy ${result.remainingFiles} files / ${result.remainingBytes} bytes`);
+          return result;
         }
         async #verifyLatest() {
           if (!this.config.verifyConnection) return { ok: false, code: "VERIFY_NOT_CONFIGURED", error: { message: "backup_verify_connection_string is not configured" } };
@@ -57897,6 +58057,7 @@ to input.params.ContentLength in bytes.
               this.state.lastRemoteSuccessfulAt = (/* @__PURE__ */ new Date()).toISOString();
               this.state.lastSuccessfulAt = (/* @__PURE__ */ new Date()).toISOString();
               await saveState(this.stagingDirectory, this.state);
+              await this.enforceRetention();
               this.logger.log(`[feather-backup] uploaded pending artifact for job ${upload.jobId}`);
             } catch (error2) {
               upload.attempts = Number(upload.attempts || 0) + 1;
@@ -58008,6 +58169,7 @@ to input.params.ContentLength in bytes.
             if (status !== "FAILED") this.state.lastSuccessfulAt = (/* @__PURE__ */ new Date()).toISOString();
             this.state.currentJob = null;
             await saveState(this.stagingDirectory, this.state);
+            const retention = await this.enforceRetention();
             const result = {
               ok: status !== "FAILED",
               status,
@@ -58023,6 +58185,7 @@ to input.params.ContentLength in bytes.
               remoteStatus,
               error: remoteError,
               restoreStatus,
+              retentionDeleted: retention.deleted.length,
               durationMs: Date.now() - startedAt.getTime()
             };
             if (restoreError) result.error = restoreError;
@@ -58134,7 +58297,12 @@ to input.params.ContentLength in bytes.
             manager.verifyLatest().then((result) => console.log(`[feather-backup] ${JSON.stringify(publicResult(result))}`));
             return;
           }
-          console.log("[feather-backup] commands: backup doctor | now [reason] | status | verify | keygen");
+          if (command5 === "list") {
+            if (!allowed(source, "feather-backup.list")) return deny(source);
+            manager.list().then((result) => console.log(`[feather-backup] ${JSON.stringify(result)}`)).catch((error2) => console.error(`[feather-backup] list failed: ${error2.message}`));
+            return;
+          }
+          console.log("[feather-backup] commands: backup doctor | now [reason] | status | list | verify | keygen");
         }, false);
         global.exports("RunBackup", (reason, callback) => {
           if (typeof callback !== "function") return;
@@ -58171,6 +58339,7 @@ to input.params.ContentLength in bytes.
           tables: result.tables,
           rows: result.rows,
           restoreStatus: result.restoreStatus,
+          retentionDeleted: result.retentionDeleted,
           durationMs: result.durationMs,
           error: result.error
         };

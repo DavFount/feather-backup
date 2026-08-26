@@ -29,6 +29,8 @@ function loadConfig(getConvar = global.GetConvar) {
     encryptionKey: parseKey(get('backup_encryption_key')),
     requireTransactional: parseBoolean(get('backup_require_transactional', 'true'), 'backup_require_transactional'),
     stagingResource: requireIdentifier(get('backup_staging_resource', 'feather-backup'), 'backup_staging_resource'),
+    stagingMaxFiles: parseInteger(get('backup_staging_max_files', '7'), 'backup_staging_max_files', 1, 10000),
+    stagingMaxBytes: parseInteger(get('backup_staging_max_bytes', '5368709120'), 'backup_staging_max_bytes', 1048576, Number.MAX_SAFE_INTEGER),
     intervalMinutes: parseInteger(get('backup_interval_minutes', '360'), 'backup_interval_minutes', 1, 10080),
     onStart: parseBoolean(get('backup_on_start', 'false'), 'backup_on_start'),
     timeoutMinutes: parseInteger(get('backup_timeout_minutes', '60'), 'backup_timeout_minutes', 1, 1440),

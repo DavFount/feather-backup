@@ -14,6 +14,7 @@ const { R2Target } = require('./targets/r2');
 const { notifyDiscord } = require('./targets/discord');
 const { pingHealthcheck } = require('./targets/healthchecks');
 const { verifyRestore } = require('./verify/restore');
+const { applyRetention, listArtifacts } = require('./retention');
 
 class BackupManager {
   constructor({ config, stagingDirectory, resourceVersion = '0.1.0', logger = console, r2Target }) {
@@ -36,6 +37,7 @@ class BackupManager {
       this.state.currentJob.abandonedAt = new Date().toISOString();
       await saveState(this.stagingDirectory, this.state);
     }
+    await this.enforceRetention();
   }
 
   async run(reason = 'manual') {
@@ -54,6 +56,32 @@ class BackupManager {
     if (this.running || this.retrying || this.verifying) return { ok: false, code: 'BUSY' };
     this.verifying = this.#verifyLatest();
     try { return await this.verifying; } finally { this.verifying = null; }
+  }
+
+  async list() {
+    const { artifacts, unknown } = await listArtifacts(this.stagingDirectory, this.state);
+    return {
+      artifacts: artifacts.map(({ name, bytes, modifiedAt, protected: isProtected, protection }) => ({
+        name, bytes, modifiedAt, protected: isProtected, protection,
+      })),
+      unknown: unknown.map(({ name, bytes, modifiedAt, reason }) => ({ name, bytes, modifiedAt, reason })),
+    };
+  }
+
+  async enforceRetention() {
+    const result = await applyRetention({
+      directory: this.stagingDirectory,
+      state: this.state,
+      maxFiles: this.config.stagingMaxFiles,
+      maxBytes: this.config.stagingMaxBytes,
+      partialMaxAgeMinutes: this.config.timeoutMinutes,
+    });
+    for (const artifact of result.deleted) this.logger.log(`[feather-backup] retention removed ${artifact.name} (${artifact.bytes} bytes; ${artifact.reason})`);
+    for (const partial of result.partialsDeleted) this.logger.warn(`[feather-backup] removed stale partial file ${partial}`);
+    for (const unknown of result.unknown) this.logger.warn(`[feather-backup] retention left unknown file untouched: ${unknown.name} (${unknown.reason})`);
+    for (const error of result.errors) this.logger.warn(`[feather-backup] retention could not remove ${error.name}: ${error.message}`);
+    if (!result.limitsSatisfied) this.logger.warn(`[feather-backup] retention limits cannot be met because protected artifacts occupy ${result.remainingFiles} files / ${result.remainingBytes} bytes`);
+    return result;
   }
 
   async #verifyLatest() {
@@ -103,6 +131,7 @@ class BackupManager {
         this.state.lastRemoteSuccessfulAt = new Date().toISOString();
         this.state.lastSuccessfulAt = new Date().toISOString();
         await saveState(this.stagingDirectory, this.state);
+        await this.enforceRetention();
         this.logger.log(`[feather-backup] uploaded pending artifact for job ${upload.jobId}`);
       } catch (error) {
         upload.attempts = Number(upload.attempts || 0) + 1;
@@ -220,6 +249,7 @@ class BackupManager {
       if (status !== 'FAILED') this.state.lastSuccessfulAt = new Date().toISOString();
       this.state.currentJob = null;
       await saveState(this.stagingDirectory, this.state);
+      const retention = await this.enforceRetention();
       const result = {
         ok: status !== 'FAILED', status, jobId: id, reason, path: paths.completed,
         bytes: stat.size, artifactSha256, manifest: verification.manifest,
@@ -227,6 +257,7 @@ class BackupManager {
         rows: Object.values(manifest.tables).reduce((sum, table) => sum + table.rows, 0),
         localStatus: 'verified', remoteStatus, error: remoteError,
         restoreStatus,
+        retentionDeleted: retention.deleted.length,
         durationMs: Date.now() - startedAt.getTime(),
       };
       if (restoreError) result.error = restoreError;

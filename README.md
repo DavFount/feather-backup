@@ -92,21 +92,41 @@ Force verification of the latest locally recorded artifact from the server conso
 backup verify
 ```
 
+## Local retention
+
+Local staging retention runs at resource startup, after successful backups, and after pending R2 uploads complete:
+
+```cfg
+set backup_staging_max_files 7
+set backup_staging_max_bytes 5368709120
+set backup_timeout_minutes 60
+```
+
+The newest valid artifact and every artifact awaiting R2 upload are always protected, even when that means the configured limit cannot be met. Files with invalid or unknown artifact headers are reported and left untouched. Managed `.partial` files older than `backup_timeout_minutes` are removed.
+
+List staged artifacts and their protection status:
+
+```text
+backup list
+```
+
 ## Commands
 
 ```text
 backup doctor
 backup now [reason]
 backup status
+backup list
 backup verify
 backup keygen
 ```
 
-`doctor` and `keygen` are console-only. `now` and `status` may be granted with ACE:
+`doctor` and `keygen` are console-only. `now`, `status`, and `list` may be granted with ACE:
 
 ```cfg
 add_ace group.admin feather-backup.run allow
 add_ace group.admin feather-backup.status allow
+add_ace group.admin feather-backup.list allow
 ```
 
 ## Current consistency behavior
