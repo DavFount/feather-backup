@@ -20,6 +20,21 @@ async function prepareStaging(directory) {
   await fs.unlink(probe);
 }
 
+async function freeBytes(directory, statfs = fs.statfs) {
+  const stats = await statfs(directory);
+  return Number(stats.bavail) * Number(stats.bsize);
+}
+
+async function assertFreeSpace(directory, minimumFreeBytes, statfs = fs.statfs) {
+  const available = await freeBytes(directory, statfs);
+  if (available < Number(minimumFreeBytes || 0)) {
+    const error = new Error(`staging has ${available} bytes free; ${minimumFreeBytes} bytes are required`);
+    error.code = 'STAGING_SPACE';
+    throw error;
+  }
+  return available;
+}
+
 function artifactPaths(directory, serverId, createdAt, jobId) {
   const timestamp = createdAt.toISOString().replaceAll(':', '-');
   const base = `${serverId}-${timestamp}-${jobId}.fthrbackup`;
@@ -36,5 +51,5 @@ function assertContained(directory, target) {
   if (!resolved.startsWith(`${root}${path.sep}`)) throw new Error('path escapes staging directory');
 }
 
-module.exports = { resolveStagingDirectory, prepareStaging, artifactPaths, assertContained };
+module.exports = { resolveStagingDirectory, prepareStaging, freeBytes, assertFreeSpace, artifactPaths, assertContained };
 

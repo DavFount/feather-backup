@@ -20540,6 +20540,7 @@ ${msg}:
           stagingResource: requireIdentifier(get2("backup_staging_resource", "feather-backup"), "backup_staging_resource"),
           stagingMaxFiles: parseInteger(get2("backup_staging_max_files", "7"), "backup_staging_max_files", 1, 1e4),
           stagingMaxBytes: parseInteger(get2("backup_staging_max_bytes", "5368709120"), "backup_staging_max_bytes", 1048576, Number.MAX_SAFE_INTEGER),
+          stagingMinFreeBytes: parseInteger(get2("backup_staging_min_free_bytes", "1073741824"), "backup_staging_min_free_bytes", 0, Number.MAX_SAFE_INTEGER),
           intervalMinutes: parseInteger(get2("backup_interval_minutes", "360"), "backup_interval_minutes", 1, 10080),
           onStart: parseBoolean2(get2("backup_on_start", "false"), "backup_on_start"),
           timeoutMinutes: parseInteger(get2("backup_timeout_minutes", "60"), "backup_timeout_minutes", 1, 1440),
@@ -20628,6 +20629,19 @@ ${msg}:
         await fs.writeFile(probe, "", { flag: "wx", mode: 384 });
         await fs.unlink(probe);
       }
+      async function freeBytes(directory, statfs = fs.statfs) {
+        const stats = await statfs(directory);
+        return Number(stats.bavail) * Number(stats.bsize);
+      }
+      async function assertFreeSpace(directory, minimumFreeBytes, statfs = fs.statfs) {
+        const available = await freeBytes(directory, statfs);
+        if (available < Number(minimumFreeBytes || 0)) {
+          const error2 = new Error(`staging has ${available} bytes free; ${minimumFreeBytes} bytes are required`);
+          error2.code = "STAGING_SPACE";
+          throw error2;
+        }
+        return available;
+      }
       function artifactPaths(directory, serverId, createdAt, jobId) {
         const timestamp = createdAt.toISOString().replaceAll(":", "-");
         const base = `${serverId}-${timestamp}-${jobId}.fthrbackup`;
@@ -20642,7 +20656,7 @@ ${msg}:
         const resolved = path.resolve(target);
         if (!resolved.startsWith(`${root5}${path.sep}`)) throw new Error("path escapes staging directory");
       }
-      module.exports = { resolveStagingDirectory, prepareStaging, artifactPaths, assertContained };
+      module.exports = { resolveStagingDirectory, prepareStaging, freeBytes, assertFreeSpace, artifactPaths, assertContained };
     }
   });
 
@@ -21215,9 +21229,8 @@ ${msg}:
   var require_doctor = __commonJS({
     "server/doctor.js"(exports, module) {
       "use strict";
-      var fs = __require("node:fs/promises");
       var { safeConnectionSummary } = require_connection_string();
-      var { prepareStaging } = require_staging();
+      var { prepareStaging, freeBytes } = require_staging();
       var { assertDifferentDatabases, assertScratchEmpty } = require_restore();
       var { mysqlOptions, observeConnectionErrors } = require_connection_options();
       async function runDoctor({ config, stagingDirectory, mysql, r2Target }) {
@@ -21227,8 +21240,12 @@ ${msg}:
         checks.push(check(config.encryptionKey?.length === 32, "Encryption key", "configured", "missing or invalid"));
         try {
           await prepareStaging(stagingDirectory);
-          const stats = await fs.statfs(stagingDirectory);
-          checks.push({ status: "OK", name: "Staging", detail: `${stagingDirectory} (${Number(stats.bavail) * Number(stats.bsize)} bytes free; limits ${config.stagingMaxFiles} files / ${config.stagingMaxBytes} bytes)` });
+          const available = await freeBytes(stagingDirectory);
+          checks.push({
+            status: available >= config.stagingMinFreeBytes ? "OK" : "FAIL",
+            name: "Staging",
+            detail: `${stagingDirectory} (${available} bytes free; reserve ${config.stagingMinFreeBytes}; limits ${config.stagingMaxFiles} files / ${config.stagingMaxBytes} bytes)`
+          });
         } catch (error2) {
           checks.push({ status: "FAIL", name: "Staging", detail: sanitizeError(error2) });
         }
@@ -58024,7 +58041,7 @@ to input.params.ContentLength in bytes.
       var { verifyArtifact, hashFile } = require_verify();
       var { sanitizeError } = require_doctor();
       var { mysqlOptions, observeConnectionErrors } = require_connection_options();
-      var { artifactPaths, prepareStaging } = require_staging();
+      var { artifactPaths, prepareStaging, assertFreeSpace } = require_staging();
       var { loadState, saveState } = require_state();
       var { R2Target } = require_r2();
       var { notifyDiscord } = require_discord();
@@ -58033,12 +58050,15 @@ to input.params.ContentLength in bytes.
       var { verifyRemoteArtifact } = require_remote();
       var { applyRetention, listArtifacts } = require_retention();
       var BackupManager = class {
-        constructor({ config, stagingDirectory, resourceVersion = "0.1.0", logger: logger2 = console, r2Target }) {
+        constructor({ config, stagingDirectory, resourceVersion = "0.1.0", logger: logger2 = console, r2Target, mysqlFactory = mysql.createConnection, artifactCreator = createEncryptedArtifact, freeSpaceCheck = assertFreeSpace }) {
           this.config = config;
           this.stagingDirectory = stagingDirectory;
           this.resourceVersion = resourceVersion;
           this.logger = logger2;
           this.r2Target = r2Target || (config.r2.enabled ? new R2Target(config.r2) : null);
+          this.mysqlFactory = mysqlFactory;
+          this.artifactCreator = artifactCreator;
+          this.freeSpaceCheck = freeSpaceCheck;
           this.running = null;
           this.retrying = null;
           this.verifying = null;
@@ -58261,13 +58281,14 @@ to input.params.ContentLength in bytes.
           await safeSideEffect(() => pingHealthcheck(this.config.healthcheckUrl, "start"), this.logger, "healthcheck start ping");
           let connection;
           try {
+            await this.freeSpaceCheck(this.stagingDirectory, this.config.stagingMinFreeBytes);
             connection = observeConnectionErrors(
-              mysql.createConnection(mysqlOptions(this.config.connection.config)),
+              this.mysqlFactory(mysqlOptions(this.config.connection.config)),
               (error2) => this.logger.warn(`[feather-backup] database connection error: ${sanitizeError(error2)}`)
             );
             const [[server]] = await connection.promise().query("SELECT VERSION() AS version");
             const family = /mariadb/i.test(server.version) ? "mariadb" : "mysql";
-            const manifest = await createEncryptedArtifact(paths.partial, this.config.encryptionKey, (writer) => createPortableDump({
+            const manifest = await this.artifactCreator(paths.partial, this.config.encryptionKey, (writer) => createPortableDump({
               connection,
               database: this.config.connection.config.database,
               writer,

@@ -1,8 +1,7 @@
 'use strict';
 
-const fs = require('node:fs/promises');
 const { safeConnectionSummary } = require('./connection-string');
-const { prepareStaging } = require('./targets/staging');
+const { prepareStaging, freeBytes } = require('./targets/staging');
 const { assertDifferentDatabases, assertScratchEmpty } = require('./verify/restore');
 const { mysqlOptions, observeConnectionErrors } = require('./connection-options');
 
@@ -14,8 +13,12 @@ async function runDoctor({ config, stagingDirectory, mysql, r2Target }) {
 
   try {
     await prepareStaging(stagingDirectory);
-    const stats = await fs.statfs(stagingDirectory);
-    checks.push({ status: 'OK', name: 'Staging', detail: `${stagingDirectory} (${Number(stats.bavail) * Number(stats.bsize)} bytes free; limits ${config.stagingMaxFiles} files / ${config.stagingMaxBytes} bytes)` });
+    const available = await freeBytes(stagingDirectory);
+    checks.push({
+      status: available >= config.stagingMinFreeBytes ? 'OK' : 'FAIL',
+      name: 'Staging',
+      detail: `${stagingDirectory} (${available} bytes free; reserve ${config.stagingMinFreeBytes}; limits ${config.stagingMaxFiles} files / ${config.stagingMaxBytes} bytes)`,
+    });
   } catch (error) {
     checks.push({ status: 'FAIL', name: 'Staging', detail: sanitizeError(error) });
   }

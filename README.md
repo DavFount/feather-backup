@@ -158,6 +158,7 @@ Local staging retention runs at resource startup, after successful backups, and 
 ```cfg
 set backup_staging_max_files 7
 set backup_staging_max_bytes 5368709120
+set backup_staging_min_free_bytes 1073741824
 set backup_timeout_minutes 60
 ```
 

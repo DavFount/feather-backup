@@ -9,7 +9,7 @@ const { createEncryptedArtifact } = require('./artifact/create');
 const { verifyArtifact, hashFile } = require('./artifact/verify');
 const { sanitizeError } = require('./doctor');
 const { mysqlOptions, observeConnectionErrors } = require('./connection-options');
-const { artifactPaths, prepareStaging } = require('./targets/staging');
+const { artifactPaths, prepareStaging, assertFreeSpace } = require('./targets/staging');
 const { loadState, saveState } = require('./state');
 const { R2Target } = require('./targets/r2');
 const { notifyDiscord } = require('./targets/discord');
@@ -19,12 +19,15 @@ const { verifyRemoteArtifact } = require('./verify/remote');
 const { applyRetention, listArtifacts } = require('./retention');
 
 class BackupManager {
-  constructor({ config, stagingDirectory, resourceVersion = '0.1.0', logger = console, r2Target }) {
+  constructor({ config, stagingDirectory, resourceVersion = '0.1.0', logger = console, r2Target, mysqlFactory = mysql.createConnection, artifactCreator = createEncryptedArtifact, freeSpaceCheck = assertFreeSpace }) {
     this.config = config;
     this.stagingDirectory = stagingDirectory;
     this.resourceVersion = resourceVersion;
     this.logger = logger;
     this.r2Target = r2Target || (config.r2.enabled ? new R2Target(config.r2) : null);
+    this.mysqlFactory = mysqlFactory;
+    this.artifactCreator = artifactCreator;
+    this.freeSpaceCheck = freeSpaceCheck;
     this.running = null;
     this.retrying = null;
     this.verifying = null;
@@ -223,13 +226,14 @@ class BackupManager {
 
     let connection;
     try {
+      await this.freeSpaceCheck(this.stagingDirectory, this.config.stagingMinFreeBytes);
       connection = observeConnectionErrors(
-        mysql.createConnection(mysqlOptions(this.config.connection.config)),
+        this.mysqlFactory(mysqlOptions(this.config.connection.config)),
         (error) => this.logger.warn(`[feather-backup] database connection error: ${sanitizeError(error)}`),
       );
       const [[server]] = await connection.promise().query('SELECT VERSION() AS version');
       const family = /mariadb/i.test(server.version) ? 'mariadb' : 'mysql';
-      const manifest = await createEncryptedArtifact(paths.partial, this.config.encryptionKey, (writer) => createPortableDump({
+      const manifest = await this.artifactCreator(paths.partial, this.config.encryptionKey, (writer) => createPortableDump({
         connection,
         database: this.config.connection.config.database,
         writer,

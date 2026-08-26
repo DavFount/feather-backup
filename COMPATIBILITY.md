@@ -24,11 +24,12 @@ A real Cloudflare R2 multipart probe uploaded an 8,391,795-byte authenticated ar
 
 Restart recovery tests persist a running job and pending upload, then construct a new manager instance. The old job is recorded as abandoned, `currentJob` is cleared, stale managed partials are removed, fresh and unrelated partials remain untouched, completed pending artifacts remain protected, and queued upload recovery succeeds.
 
+Staging-capacity tests reject a configured free-space reserve before opening a database connection and inject `ENOSPC` after a partial artifact is created. Both paths report failure, clear the active job, leave success timestamps unchanged, and remove every managed incomplete artifact.
+
 ## Outstanding coverage
 
 - Linux FXServer Node.js 22
 - Real R2 multipart interruption testing
-- Disk-capacity failures
 - Larger datasets with measured peak memory rather than a single heap-growth sample
 
 No release should be described as generally restore-capable until the supported-version matrix and remaining failure injection are complete.
