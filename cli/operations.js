@@ -5,7 +5,7 @@ const path = require('node:path');
 const mysql = require('mysql2');
 const { readArtifactRecords } = require('../server/artifact/read');
 const { verifyArtifact, hashFile } = require('../server/artifact/verify');
-const { captureSchema } = require('../server/dump/schema');
+const { captureSchema, fingerprintForManifest } = require('../server/dump/schema');
 const { dumpTable } = require('../server/dump/portable');
 const { assertScratchEmpty, restoreStatements } = require('../server/verify/restore');
 const { mysqlOptions } = require('../server/connection-options');
@@ -67,7 +67,8 @@ async function restoreArtifact(artifactPath, key, targetConfig, insertTargetByte
     await assertScratchEmpty(promiseConnection, targetConfig.database);
     await restoreStatements(artifactPath, key, promiseConnection);
     const schema = await captureSchema(promiseConnection, targetConfig.database);
-    if (schema.fingerprint !== manifest.consistency.schemaFingerprint) throw operationError('SCHEMA_MISMATCH', 'restored schema fingerprint differs from the backup manifest');
+    const restoredFingerprint = fingerprintForManifest(schema, manifest);
+    if (restoredFingerprint !== manifest.consistency.schemaFingerprint) throw operationError('SCHEMA_MISMATCH', 'restored schema fingerprint differs from the backup manifest');
     let rows = 0;
     for (const table of schema.tables) {
       const expected = manifest.tables[table.tableName];

@@ -11,6 +11,8 @@ const { createPortableDump } = require('../server/dump/portable');
 const { createEncryptedArtifact } = require('../server/artifact/create');
 const { verifyArtifact } = require('../server/artifact/verify');
 const { verifyRestore, cleanScratchDatabase, assertDifferentDatabases } = require('../server/verify/restore');
+const { captureSchema } = require('../server/dump/schema');
+const { restoreArtifact } = require('../cli/operations');
 
 async function main() {
   const sourceConfig = requiredMatrixConnection('FEATHER_BACKUP_TEST_SOURCE');
@@ -41,6 +43,21 @@ async function main() {
     }));
     const heapGrowthBytes = Math.max(0, process.memoryUsage().heapUsed - beforeMemory);
     const verified = await verifyArtifact(artifact, key);
+    let companionRestored;
+    try {
+      companionRestored = await restoreArtifact(artifact, key, targetConfig, 64 * 1024);
+    } catch (error) {
+      if (error.code === 'SCHEMA_MISMATCH') {
+        const sourceSchema = await captureSchema(source.promise(), sourceConfig.database);
+        const targetSchema = await captureSchema(target.promise(), targetConfig.database);
+        const differences = differingTables(sourceSchema.tables, targetSchema.tables);
+        error.message += `; differing tables: ${differences.join(', ') || 'unknown'}`;
+        console.error(JSON.stringify(schemaDiagnostics(sourceSchema.tables, targetSchema.tables, differences), null, 2));
+      }
+      throw error;
+    } finally {
+      await cleanScratchDatabase(target.promise(), targetConfig.database);
+    }
     const restored = await verifyRestore({
       artifactPath: artifact,
       key,
@@ -59,6 +76,8 @@ async function main() {
       recordCount: verified.recordCount,
       heapGrowthBytes,
       schemaFingerprint: manifest.consistency.schemaFingerprint,
+      schemaFingerprintVersion: manifest.consistency.schemaFingerprintVersion,
+      companionRestoreVerified: companionRestored.schemaFingerprint === manifest.consistency.schemaFingerprint,
       restoreVerified: restored.ok,
       cases: [
         'signed and unsigned 64-bit bounds', 'decimal precision', 'all binary byte values',
@@ -74,6 +93,21 @@ async function main() {
   }
 }
 
+function schemaDiagnostics(sourceTables, targetTables, names) {
+  const source = new Map(sourceTables.map((table) => [table.tableName, table]));
+  const target = new Map(targetTables.map((table) => [table.tableName, table]));
+  return names.map((name) => ({ name, source: source.get(name), target: target.get(name) }));
+}
+
+function differingTables(sourceTables, targetTables) {
+  const targets = new Map(targetTables.map((table) => [table.tableName, table]));
+  return sourceTables.filter((table) => {
+    const target = targets.get(table.tableName);
+    return !target || table.engine !== target.engine || table.createSql !== target.createSql
+      || JSON.stringify(table.columns) !== JSON.stringify(target.columns);
+  }).map((table) => table.tableName);
+}
+
 function requiredMatrixConnection(name) {
   const raw = process.env[name];
   if (!raw) throw new Error(`${name} is required`);
@@ -85,6 +119,7 @@ function requiredMatrixConnection(name) {
 }
 
 async function createFixtures(connection) {
+  await connection.query("SET SESSION SQL_MODE = 'NO_AUTO_VALUE_ON_ZERO'");
   await connection.query(`CREATE TABLE \`edge_types\` (
     \`id\` int NOT NULL,
     \`signed_min\` bigint NOT NULL,

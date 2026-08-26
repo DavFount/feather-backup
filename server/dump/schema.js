@@ -22,14 +22,18 @@ async function captureSchema(connection, database) {
     tables.push({ tableName, engine: row.engine || null, createSql, columns });
   }
 
-  return { tables, fingerprint: schemaFingerprint(tables) };
+  return {
+    tables,
+    fingerprint: schemaFingerprint(tables, 2),
+    legacyFingerprint: schemaFingerprint(tables, 1),
+  };
 }
 
-function schemaFingerprint(tables) {
+function schemaFingerprint(tables, version = 2) {
   const canonical = tables.map((table) => ({
     name: table.tableName,
     engine: table.engine,
-    createSql: table.createSql.replace(/AUTO_INCREMENT=\d+\s*/gi, ''),
+    createSql: normalizeCreateSql(table.createSql, version),
     columns: table.columns.map((column) => ({
       Field: column.Field,
       Type: column.Type,
@@ -43,5 +47,19 @@ function schemaFingerprint(tables) {
   return crypto.createHash('sha256').update(JSON.stringify(canonical)).digest('hex');
 }
 
-module.exports = { captureSchema, schemaFingerprint };
+function normalizeCreateSql(createSql, version) {
+  let normalized = createSql.replace(/AUTO_INCREMENT=\d+\s*/gi, '');
+  if (version >= 2) {
+    normalized = normalized.replace(/\s+CHARACTER SET ([a-z0-9_]+)(?=\s+COLLATE \1_[a-z0-9_]+)/gi, '');
+  }
+  return normalized;
+}
+
+function fingerprintForManifest(schema, manifest) {
+  return Number(manifest?.consistency?.schemaFingerprintVersion || 1) >= 2
+    ? schema.fingerprint
+    : schema.legacyFingerprint;
+}
+
+module.exports = { captureSchema, schemaFingerprint, normalizeCreateSql, fingerprintForManifest };
 

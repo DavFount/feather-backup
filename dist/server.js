@@ -20862,13 +20862,17 @@ ${msg}:
           if (!createSql) throw new Error(`SHOW CREATE TABLE returned no DDL for ${tableName}`);
           tables.push({ tableName, engine: row.engine || null, createSql, columns });
         }
-        return { tables, fingerprint: schemaFingerprint(tables) };
+        return {
+          tables,
+          fingerprint: schemaFingerprint(tables, 2),
+          legacyFingerprint: schemaFingerprint(tables, 1)
+        };
       }
-      function schemaFingerprint(tables) {
+      function schemaFingerprint(tables, version = 2) {
         const canonical = tables.map((table) => ({
           name: table.tableName,
           engine: table.engine,
-          createSql: table.createSql.replace(/AUTO_INCREMENT=\d+\s*/gi, ""),
+          createSql: normalizeCreateSql(table.createSql, version),
           columns: table.columns.map((column) => ({
             Field: column.Field,
             Type: column.Type,
@@ -20881,7 +20885,17 @@ ${msg}:
         }));
         return crypto2.createHash("sha256").update(JSON.stringify(canonical)).digest("hex");
       }
-      module.exports = { captureSchema, schemaFingerprint };
+      function normalizeCreateSql(createSql, version) {
+        let normalized = createSql.replace(/AUTO_INCREMENT=\d+\s*/gi, "");
+        if (version >= 2) {
+          normalized = normalized.replace(/\s+CHARACTER SET ([a-z0-9_]+)(?=\s+COLLATE \1_[a-z0-9_]+)/gi, "");
+        }
+        return normalized;
+      }
+      function fingerprintForManifest(schema, manifest) {
+        return Number(manifest?.consistency?.schemaFingerprintVersion || 1) >= 2 ? schema.fingerprint : schema.legacyFingerprint;
+      }
+      module.exports = { captureSchema, schemaFingerprint, normalizeCreateSql, fingerprintForManifest };
     }
   });
 
@@ -20948,7 +20962,8 @@ ${msg}:
           consistency: {
             level: nontransactionalTables.length ? "mixed-engine-best-effort" : "transactional-snapshot",
             nontransactionalTables,
-            schemaFingerprint: before.fingerprint
+            schemaFingerprint: before.fingerprint,
+            schemaFingerprintVersion: 2
           },
           tables: tableManifest,
           sqlRecordsSha256: sqlHash.digest("hex"),
@@ -21027,7 +21042,7 @@ ${msg}:
       var mysql = require_mysql2();
       var { verifyArtifact } = require_verify();
       var { readArtifactRecords } = require_read();
-      var { captureSchema } = require_schema();
+      var { captureSchema, fingerprintForManifest } = require_schema();
       var { dumpTable } = require_portable();
       var { quoteIdentifier } = require_encode_value();
       var { mysqlOptions } = require_connection_options();
@@ -21048,7 +21063,8 @@ ${msg}:
           safeToClean = true;
           await restoreStatements(artifactPath, key, promiseScratch);
           const schema = await captureSchema(promiseScratch, scratchConfig.database);
-          if (schema.fingerprint !== manifest.consistency.schemaFingerprint) {
+          const restoredFingerprint = fingerprintForManifest(schema, manifest);
+          if (restoredFingerprint !== manifest.consistency.schemaFingerprint) {
             throw restoreError("SCHEMA_MISMATCH", "restored schema fingerprint differs from the backup manifest");
           }
           let rows = 0;

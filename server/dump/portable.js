@@ -70,6 +70,7 @@ async function createPortableDump({ connection, database, writer, insertTargetBy
       level: nontransactionalTables.length ? 'mixed-engine-best-effort' : 'transactional-snapshot',
       nontransactionalTables,
       schemaFingerprint: before.fingerprint,
+      schemaFingerprintVersion: 2,
     },
     tables: tableManifest,
     sqlRecordsSha256: sqlHash.digest('hex'),

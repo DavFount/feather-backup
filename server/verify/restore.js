@@ -3,7 +3,7 @@
 const mysql = require('mysql2');
 const { verifyArtifact } = require('../artifact/verify');
 const { readArtifactRecords } = require('../artifact/read');
-const { captureSchema } = require('../dump/schema');
+const { captureSchema, fingerprintForManifest } = require('../dump/schema');
 const { dumpTable } = require('../dump/portable');
 const { quoteIdentifier } = require('../dump/encode-value');
 const { mysqlOptions } = require('../connection-options');
@@ -27,7 +27,8 @@ async function verifyRestore({ artifactPath, key, liveConfig, scratchConfig, ins
     await restoreStatements(artifactPath, key, promiseScratch);
 
     const schema = await captureSchema(promiseScratch, scratchConfig.database);
-    if (schema.fingerprint !== manifest.consistency.schemaFingerprint) {
+    const restoredFingerprint = fingerprintForManifest(schema, manifest);
+    if (restoredFingerprint !== manifest.consistency.schemaFingerprint) {
       throw restoreError('SCHEMA_MISMATCH', 'restored schema fingerprint differs from the backup manifest');
     }
 
