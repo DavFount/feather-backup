@@ -1,3 +1,5 @@
+/* This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+
 'use strict';
 
 const crypto = require('node:crypto');
@@ -8,7 +10,7 @@ const { BackupManager } = require('./job');
 const { resolveStagingDirectory } = require('./targets/staging');
 const { sanitizedState } = require('./state');
 
-const RESOURCE_VERSION = '0.1.0-rc.1';
+const RESOURCE_VERSION = '0.1.0-rc.2';
 
 async function start() {
   const resourceName = GetCurrentResourceName();

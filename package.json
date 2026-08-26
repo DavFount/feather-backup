@@ -1,8 +1,9 @@
 {
   "name": "feather-backup",
-  "version": "0.1.0-rc.1",
+  "version": "0.1.0-rc.2",
   "private": true,
   "description": "Standalone encrypted MySQL/MariaDB backups for FiveM and RedM",
+  "license": "MPL-2.0",
   "type": "commonjs",
   "bin": {
     "feather-backup": "cli/index.js"
@@ -10,8 +11,8 @@
   "scripts": {
     "build": "node scripts/build.js",
     "package": "node scripts/package-release.js",
-    "test": "node --test",
-    "check": "node --check server/index.js && node --test",
+    "test": "node --test \"test/*.test.js\"",
+    "check": "node --check server/index.js && node --test \"test/*.test.js\"",
     "test:failures": "node scripts/failure-matrix.js",
     "test:schema": "node scripts/schema-matrix.js",
     "test:runtime-faults": "node scripts/runtime-fault-matrix.js",

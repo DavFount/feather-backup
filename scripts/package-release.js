@@ -1,3 +1,5 @@
+/* This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+
 'use strict';
 
 const fs = require('node:fs/promises');
@@ -10,6 +12,8 @@ const FILES = [
   'fxmanifest.lua',
   'package.json',
   'package-lock.json',
+  'LICENSE',
+  'THIRD_PARTY_NOTICES.txt',
   'README.md',
   'INSTALL.md',
   'RECOVERY.md',
@@ -17,7 +21,7 @@ const FILES = [
   'COMPATIBILITY.md',
   'DB-BACKUP-PLAN.md',
 ];
-const DIRECTORIES = ['dist', 'cli', 'server'];
+const DIRECTORIES = ['dist', 'cli', 'server', 'scripts', 'test'];
 
 async function main() {
   const packageJson = JSON.parse(await fs.readFile(path.join(ROOT, 'package.json'), 'utf8'));

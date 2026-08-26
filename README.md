@@ -2,7 +2,7 @@
 
 Standalone encrypted MySQL/MariaDB backups for FiveM and RedM servers.
 
-> **Implementation status:** Version 0.1.0-rc.1 is a release candidate. The planned v1 backup, R2, monitoring, restore-verification, recovery CLI, retention, and operations work is implemented and has passed the documented Windows FXServer and cross-database tests. Linux Node tests pass, but the resource has not yet been validated inside a Linux FXServer host. Do not describe this version as generally production-ready until that test and an independent recovery-doc walkthrough pass.
+> **Implementation status:** Version 0.1.0-rc.2 is a release candidate. The planned v1 backup, R2, monitoring, restore-verification, recovery CLI, retention, and operations work is implemented and has passed the documented Windows FXServer and cross-database tests. Linux Node tests pass, but the resource has not yet been validated inside a Linux FXServer host. Do not describe this version as generally production-ready until that test and an independent recovery-doc walkthrough pass.
 
 ## Current requirements
 
@@ -16,6 +16,10 @@ The resource is framework-independent. It uses its own database connection and d
 See [COMPATIBILITY.md](COMPATIBILITY.md) for the versions and failure cases that have actually been tested.
 
 For deployment and recovery, see [INSTALL.md](INSTALL.md) and [RECOVERY.md](RECOVERY.md). Maintainers should complete [RELEASE-CHECKLIST.md](RELEASE-CHECKLIST.md) before promoting a release candidate.
+
+## License
+
+feather-backup is licensed under the [Mozilla Public License 2.0](LICENSE). Modifications to MPL-covered files must remain available under MPL-2.0 when distributed, while separate files may be combined with the project under other licenses. The production bundle's dependency licenses and required notices are reproduced in [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt).
 
 ## Build
 
@@ -291,7 +295,98 @@ The `feather-backup-data` directory must itself be a valid resource that FXServe
 
 ## Durable storage and monitoring
 
-R2 is optional during development but should be required in production. `backup_healthcheck_url` is the optional dead-man setting. Create a check with [Healthchecks.io](https://healthchecks.io/), copy its base ping URL (for example, `https://hc-ping.com/<uuid>`), and use that as the value. The resource adds the appropriate start and failure paths automatically. Healthchecks.io documents this dead-man/heartbeat setup in its [cron monitoring guide](https://healthchecks.io/docs/monitoring_cron_jobs/) and supports the start, success, and failure signals used by this resource through its [Pinging API](https://healthchecks.io/docs/http_api/).
+R2 is optional during development but should be enabled and required for a production server. A local staged artifact is not a durable backup when the game server, disk, or resource directory can be lost.
+
+### Production Cloudflare R2 setup
+
+#### 1. Create a private bucket
+
+1. Sign in to the [Cloudflare dashboard](https://dash.cloudflare.com/), select the account that owns the server infrastructure, and open **Storage & databases > R2 > Overview**.
+2. Select **Create bucket**.
+3. Enter a unique bucket name, such as `feather-production-backups`. Cloudflare bucket names use lowercase letters, numbers, and hyphens, must be 3–63 characters long, and cannot begin or end with a hyphen.
+4. Select the location or jurisdiction appropriate for the server owner's data-residency requirements and choose the desired default storage class.
+5. Create the bucket and leave public access disabled. feather-backup uses the private S3-compatible API and does not need a public development URL or custom domain.
+
+Cloudflare's current dashboard and command-line bucket instructions are documented in [Create new buckets](https://developers.cloudflare.com/r2/buckets/create-buckets/) and [S3 setup](https://developers.cloudflare.com/r2/get-started/s3/).
+
+#### 2. Obtain the Cloudflare account ID
+
+The R2 account ID is the 32-character hexadecimal value used to build the private S3 endpoint. It is not a zone ID, bucket ID, API token, Access Key ID, or Secret Access Key.
+
+From the R2 Overview page, look beside **Manage R2 API tokens** and copy the **Account ID**. It is also embedded in the S3 endpoint shown by Cloudflare:
+
+```text
+https://<ACCOUNT_ID>.r2.cloudflarestorage.com
+```
+
+If it is not visible there, open the dashboard search with `Ctrl+K`, run **Copy account ID**, or follow Cloudflare's [account ID instructions](https://developers.cloudflare.com/fundamentals/account/find-account-and-zone-ids/).
+
+#### 3. Create a bucket-scoped R2 API token
+
+1. On **R2 > Overview**, select **Manage** under **API Tokens**.
+2. Select **Create Account API token** (or **Create User API token** if account policy requires user-owned credentials).
+3. Give it a recognizable production name, such as `feather-backup-server-01`.
+4. Choose **Object Read & Write** permission. feather-backup needs to upload, inspect, download, verify, and clean up its test objects and multipart uploads.
+5. Choose **Apply to specific buckets only** and select only the backup bucket created above. Do not grant access to every R2 bucket unless that is intentional.
+6. Create the token, then immediately copy the generated **Access Key ID** and **Secret Access Key** into a password manager or secret store. Cloudflare does not show the secret again.
+
+The generic Cloudflare API token value is not used in `server.cfg`. feather-backup needs the S3 **Access Key ID** and **Secret Access Key** shown on the R2 token confirmation page. Cloudflare documents these steps in [R2 S3 credentials](https://developers.cloudflare.com/r2/get-started/s3/#2-generate-api-credentials).
+
+#### 4. Configure the production server
+
+Put the following values in `server.cfg` before `ensure feather-backup`:
+
+```cfg
+# Production durable storage: keep R2 required so a failed upload cannot be
+# reported as a completely successful backup job.
+set backup_r2_enabled true
+set backup_r2_required true
+
+set backup_r2_account_id "your-32-character-cloudflare-account-id"
+set backup_r2_bucket "feather-production-backups"
+set backup_r2_access_key_id "your-r2-access-key-id"
+set backup_r2_secret_access_key "your-r2-secret-access-key"
+
+# Recommended default: fully download, authenticate, decrypt, and validate every
+# seventh successful remote upload. Set the cadence to suit your operation.
+set backup_remote_full_verify_every 7
+```
+
+Use `set`, never `sets`, for these credentials. Do not paste them into Discord, screenshots, issue reports, source control, or shell commands. Restart the resource after changing credentials, then run:
+
+```text
+backup doctor
+backup now production-r2-verification
+backup verify remote
+backup status
+```
+
+Do not consider R2 ready until `backup doctor` reports that the test-object round trip succeeded and the manual backup and remote verification both succeed. Rotate the R2 token immediately if either credential is exposed.
+
+#### 5. Configure bucket lifecycle rules
+
+Lifecycle rules prevent an unattended production bucket from growing forever. The following values are sensible starting defaults for a server backing up every six hours, but they are operational policy—not feather-backup requirements. **Set the retention periods to whatever fits the server owner's backup frequency, recovery window, legal obligations, and R2 budget.** Shorter retention reduces recovery history; longer retention increases storage use.
+
+In Cloudflare, open the bucket, select **Settings**, find **Object Lifecycle Rules**, and select **Add rule**. Create these rules:
+
+| Suggested rule name | Prefix | Action | Suggested starting value | Purpose |
+|---|---|---|---|---|
+| `expire-server-01-backups` | `server-01/` | Delete objects after a period | 90 days | Retains roughly three months of artifacts for the server whose `backup_server_id` is `server-01`. |
+| `expire-feather-healthchecks` | `_healthcheck/` | Delete objects after a period | 1 day | Removes any probe object left behind when immediate healthcheck cleanup could not complete. |
+
+Replace `server-01/` with the exact value of `backup_server_id` followed by `/`. If multiple servers share one bucket, create a separate retention rule for each server prefix when they need different policies. R2 prefixes are case-sensitive object-key prefixes, not real folders.
+
+Cloudflare buckets already include a default rule that aborts incomplete multipart uploads after seven days. Keep that rule enabled unless the server owner has deliberately selected another cleanup period. feather-backup also requests immediate multipart cleanup after failures, so the bucket rule is a final safety net.
+
+Review every prefix carefully before saving: an empty prefix or a rule applying to all objects could delete unrelated data in a shared bucket. For the simplest and safest production layout, dedicate the bucket to feather-backup. Cloudflare documents dashboard lifecycle management, prefix filters, deletion timing, and the default multipart rule in [Object lifecycles](https://developers.cloudflare.com/r2/buckets/object-lifecycles/).
+
+#### 6. Review retention periodically
+
+After the first successful backup, confirm that objects appear under `<backup_server_id>/<year>/<month>/`. Check the bucket after the lifecycle rules take effect, review R2 storage usage, and periodically download an older retained artifact for an independent recovery exercise. A lifecycle rule is not a substitute for restore testing.
+
+### Dead-man monitoring
+
+`backup_healthcheck_url` is the optional dead-man setting. Create a check with [Healthchecks.io](https://healthchecks.io/), copy its base ping URL (for example, `https://hc-ping.com/<uuid>`), and use that as the value. The resource adds the appropriate start and failure paths automatically. Healthchecks.io documents this dead-man/heartbeat setup in its [cron monitoring guide](https://healthchecks.io/docs/monitoring_cron_jobs/) and supports the start, success, and failure signals used by this resource through its [Pinging API](https://healthchecks.io/docs/http_api/).
 
 Artifacts below 64 MiB use a single R2 PUT by default. Larger artifacts use multipart upload with bounded concurrency. A failed upload remains in staging and is recorded for retry on resource start and every 15 minutes while the resource is idle.
 

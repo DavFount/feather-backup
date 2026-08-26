@@ -1,3 +1,4 @@
+/* This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 "use strict";
 (() => {
   var __create = Object.create;
@@ -58460,7 +58461,7 @@ to input.params.ContentLength in bytes.
       var { BackupManager } = require_job();
       var { resolveStagingDirectory } = require_staging();
       var { sanitizedState } = require_state();
-      var RESOURCE_VERSION = "0.1.0-rc.1";
+      var RESOURCE_VERSION = "0.1.0-rc.2";
       async function start() {
         const resourceName = GetCurrentResourceName();
         let config;

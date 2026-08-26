@@ -12,6 +12,8 @@
 
 The resource is framework-agnostic. It needs a MySQL/MariaDB connection but does not need Feather Framework, oxmysql, or another gameplay framework at runtime.
 
+The release includes source code under MPL-2.0 as well as `THIRD_PARTY_NOTICES.txt`. Preserve both files when redistributing the resource or a modified build.
+
 ## Durable staging
 
 The default staging directory is `backups/` inside `feather-backup`. Replacing or deleting the resource directory can therefore delete local artifacts and `backup-state.json`. R2 should be the durable copy in production.
