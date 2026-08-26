@@ -2,7 +2,7 @@
 
 Standalone encrypted MySQL/MariaDB backups for FiveM and RedM servers.
 
-> **Implementation status:** early Phase 1. Local encrypted base-table backups and artifact verification are implemented. R2, notifications, retention, restore CLI, and the full database compatibility matrix are not implemented yet. Do not treat this version as production-ready.
+> **Implementation status:** Phase 2 in progress. Local encrypted base-table backups, artifact verification, R2 upload/retry, Discord notifications, and healthchecks-compatible signaling are implemented. Retention, restore CLI, and the full compatibility matrix are not complete. Do not treat this version as production-ready.
 
 ## Current requirements
 
@@ -55,6 +55,25 @@ set backup_staging_resource "feather-backup-data"
 ```
 
 The `feather-backup-data` directory must itself be a valid resource that FXServer can resolve.
+
+## Durable storage and monitoring
+
+R2 is optional during development but should be required in production:
+
+```cfg
+set backup_r2_enabled true
+set backup_r2_required true
+set backup_r2_account_id "your-32-character-account-id"
+set backup_r2_bucket "your-bucket"
+set backup_r2_access_key_id "your-access-key-id"
+set backup_r2_secret_access_key "your-secret-access-key"
+
+set backup_discord_webhook ""
+set backup_discord_failure_mention "" # optional: <@&role-id>
+set backup_healthcheck_url ""
+```
+
+Artifacts below 64 MiB use a single R2 PUT by default. Larger artifacts use multipart upload with bounded concurrency. A failed upload remains in staging and is recorded for retry on resource start and every 15 minutes while the resource is idle.
 
 ## Commands
 

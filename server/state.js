@@ -6,6 +6,7 @@ const path = require('node:path');
 const EMPTY_STATE = Object.freeze({
   version: 1,
   lastAttemptAt: null,
+  lastLocalSuccessfulAt: null,
   lastSuccessfulAt: null,
   lastRemoteSuccessfulAt: null,
   lastRestoreVerifiedAt: null,
@@ -37,4 +38,3 @@ function sanitizedState(state) {
 }
 
 module.exports = { EMPTY_STATE, loadState, saveState, sanitizedState };
-

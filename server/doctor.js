@@ -4,7 +4,7 @@ const fs = require('node:fs/promises');
 const { safeConnectionSummary } = require('./connection-string');
 const { prepareStaging } = require('./targets/staging');
 
-async function runDoctor({ config, stagingDirectory, mysql }) {
+async function runDoctor({ config, stagingDirectory, mysql, r2Target }) {
   const checks = [];
   checks.push(check(Number(process.versions.node.split('.')[0]) >= 22, 'Node runtime', process.version, 'Node 22 is required'));
   checks.push({ status: 'OK', name: 'Database configuration', detail: JSON.stringify(safeConnectionSummary(config.connection)) });
@@ -42,6 +42,19 @@ async function runDoctor({ config, stagingDirectory, mysql }) {
   } finally {
     connection?.destroy();
   }
+
+  if (r2Target) {
+    try {
+      await r2Target.healthcheck();
+      checks.push({ status: 'OK', name: 'Cloudflare R2', detail: 'test object round trip succeeded' });
+    } catch (error) {
+      checks.push({ status: 'FAIL', name: 'Cloudflare R2', detail: sanitizeError(error) });
+    }
+  } else {
+    checks.push({ status: 'WARN', name: 'Cloudflare R2', detail: 'disabled; staged artifacts are not durable off-box backups' });
+  }
+  checks.push({ status: config.discord.webhook ? 'OK' : 'WARN', name: 'Discord', detail: config.discord.webhook ? 'configured' : 'disabled' });
+  checks.push({ status: config.healthcheckUrl ? 'OK' : 'WARN', name: 'Dead-man monitor', detail: config.healthcheckUrl ? 'configured' : 'disabled' });
   return checks;
 }
 

@@ -33,12 +33,13 @@ async function start() {
     console.error(`[feather-backup] initialization failed: ${error.message}`);
     return;
   }
+  manager.retryPendingUploads().catch((error) => console.warn(`[feather-backup] pending upload retry failed: ${error.message}`));
 
   RegisterCommand('backup', (source, args) => {
     const command = String(args[0] || 'status').toLowerCase();
     if (command === 'doctor') {
       if (source !== 0) return deny(source, 'doctor is console-only');
-      runDoctor({ config, stagingDirectory: staging.directory, mysql })
+      runDoctor({ config, stagingDirectory: staging.directory, mysql, r2Target: manager.r2Target })
         .then((checks) => checks.forEach((item) => console.log(`[feather-backup] ${item.status.padEnd(4)} ${item.name}: ${item.detail}`)))
         .catch((error) => console.error(`[feather-backup] doctor failed: ${error.message}`));
       return;
@@ -69,7 +70,16 @@ async function start() {
 
   const interval = setInterval(() => manager.run('scheduled'), config.intervalMinutes * 60 * 1000);
   interval.unref?.();
+  const retryInterval = setInterval(() => manager.retryPendingUploads(), 15 * 60 * 1000);
+  retryInterval.unref?.();
   if (config.onStart) setTimeout(() => manager.run('resource-start'), 1000);
+  on('onResourceStop', (stoppedResource) => {
+    if (stoppedResource === resourceName) {
+      clearInterval(interval);
+      clearInterval(retryInterval);
+      manager.shutdown();
+    }
+  });
   console.log(`[feather-backup] ready; staging=${staging.directory}; interval=${config.intervalMinutes}m`);
 }
 
