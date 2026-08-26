@@ -33,6 +33,16 @@ npm run test:failures
 
 The matrix creates temporary artifacts and briefly creates a uniquely named marker table in the scratch database. It refuses identical source/target databases, preserves the marker during the nonempty-target test, removes it afterward, and requires the scratch database to be empty when finished.
 
+Run the difficult-schema matrix only against two disposable databases whose names begin with `feather_backup_matrix_`:
+
+```powershell
+$env:FEATHER_BACKUP_TEST_SOURCE = "mysql://user:password@127.0.0.1:3306/feather_backup_matrix_source"
+$env:FEATHER_BACKUP_TEST_TARGET = "mysql://user:password@127.0.0.1:3306/feather_backup_matrix_target"
+npm run test:schema
+```
+
+This matrix clears both named databases before creating fixtures. It covers numeric bounds, decimals, every binary byte, JSON, utf8mb4, temporal edge cases, BIT/ENUM/SET, geometry, generated columns, mixed collations, hostile identifiers, foreign-key cycles, empty tables, and a streamed large table. The target is cleaned after successful restore verification; the source fixtures remain available for inspection and are recreated on the next run.
+
 ## Minimal configuration
 
 ```cfg

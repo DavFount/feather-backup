@@ -21008,7 +21008,12 @@ ${msg}:
           dateStrings: ["DATE", "DATETIME", "TIMESTAMP", "TIME"],
           supportBigNumbers: true,
           bigNumberStrings: true,
-          multipleStatements: false
+          jsonStrings: true,
+          multipleStatements: false,
+          typeCast(field, next) {
+            if (field.type === "GEOMETRY") return field.buffer();
+            return next();
+          }
         };
       }
       module.exports = { mysqlOptions };
